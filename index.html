@@ -886,6 +886,7 @@ const DAY = 86400000;
 const Q = new URLSearchParams(location.search);
 const DEMO = Q.has('demo');
 const DB_KEY = DEMO ? 'ranlian_demo_v1' : 'ranlian_v1';
+const APP_VERSION = 'v1.2';
 
 function startOfDay(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
 function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
@@ -1180,7 +1181,7 @@ function renderHome() {
   };
   const row = (it) => {
     const on = sel.includes(it.key);
-    return `<button class="prow ${on ? 'sel' : ''}" data-item="${it.key}">
+    return `<button class="prow ${on ? 'on' : ''}" data-item="${it.key}">
       <span class="dot" style="background:${it.color}"></span>
       <span class="pname">${it.name}<small class="psub">${it.sub}</small></span>
       <span class="pgoal">${prog[it.key]}</span>
@@ -1345,7 +1346,7 @@ function renderSettings() {
   const s = DB.settings, g = s.goals;
   const calTxt = s.twisterCal ? `已校准（张开 ${s.twisterCal.hi.toFixed(2)} / 收拢 ${s.twisterCal.lo.toFixed(2)}）` : '未校准 · 建议第一次用臂力棒前先校准（慢做 3 个）';
   $('#scr-settings').innerHTML = `
-    <div class="dhead"><h2>设置</h2><span>v1.0</span></div>
+    <div class="dhead"><h2>设置</h2><span>${APP_VERSION}</span></div>
     <div class="set-title">陪练</div>
     <div class="set-card">
       <div class="set-row"><div class="sl">人声报数 / 激励<button class="switch ${s.voice ? 'on' : ''}" id="sw-voice" style="display:block;margin-top:6px"></button></div></div>
@@ -1585,7 +1586,7 @@ async function startWorkout(opts) {
       console.error(e);
       W.active = false; W.phase = 'idle';
       const detail = (stage === 'camera' ? '摄像头打开失败：' : '识别模型加载失败：') + camErrText(e);
-      ld.innerHTML = `无法打开摄像头或加载模型<br><span style="font-size:13px;color:var(--muted);line-height:1.6">${esc(detail)}</span><br><br><button class="btn-sm lime" id="w-retry">重试</button> <button class="btn-sm" id="w-demo-fallback">用演示模式预览</button> <button class="btn-sm" id="w-abort">返回</button>`;
+      ld.innerHTML = `无法打开摄像头或加载模型<br><span style="font-size:13px;color:var(--muted);line-height:1.6">${esc(detail)}</span><br><span style="font-size:11px;color:#66727f">版本 ${APP_VERSION} · 阶段 ${stage}${e && e.name ? ' · ' + esc(e.name) : ''}</span><br><br><button class="btn-sm lime" id="w-retry">重试</button> <button class="btn-sm" id="w-demo-fallback">用演示模式预览</button> <button class="btn-sm" id="w-abort">返回</button>`;
       const rt = $('#w-retry'), fb = $('#w-demo-fallback'), ab = $('#w-abort');
       if (rt) rt.onclick = () => { ld.classList.add('hidden'); cleanupWorkout(); startWorkout(opts); };
       if (fb) fb.onclick = () => { ld.classList.add('hidden'); W.demoFallback = true; W.active = true; $('#cam').style.display = 'none'; $('#demo-bg').classList.remove('hidden'); W.lastFrameT = performance.now(); cancelAnimationFrame(W.raf); W.raf = requestAnimationFrame(loop); beginSession(); };
