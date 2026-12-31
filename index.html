@@ -79,6 +79,12 @@ input,select{font-family:inherit}
 .seg{display:flex;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:3px;margin-top:14px}
 .seg button{flex:1;height:40px;display:flex;align-items:center;justify-content:center;border-radius:11px;font-size:15px;font-weight:600;color:var(--muted)}
 .seg button.on{background:var(--lime);color:#0B0F14;font-weight:800}
+.exfilter{display:flex;gap:8px;margin-top:10px;overflow-x:auto;-webkit-overflow-scrolling:touch;padding-bottom:2px;scrollbar-width:none}
+.exfilter::-webkit-scrollbar{display:none}
+.exf{flex:none;height:42px;padding:0 14px;border-radius:21px;background:var(--card);border:1.5px solid var(--line);color:#cfd8e3;font-size:14px;font-weight:700;display:inline-flex;align-items:center;gap:7px}
+.exf .dot{width:8px;height:8px}
+.exf.on{background:var(--lime);border-color:var(--lime);color:#0B0F14}
+.exf.on .dot{background:#0B0F14 !important}
 .dkpis{display:flex;gap:10px;margin-top:14px}
 .dkpi{flex:1;background:var(--card);border:1px solid var(--line);border-radius:18px;padding:12px;min-width:0}
 .dkpi span{font-size:11px;color:var(--muted)}
@@ -102,8 +108,10 @@ input,select{font-family:inherit}
 .brow .vl{font-weight:800;font-size:14px;font-variant-numeric:tabular-nums}
 .brow .dt{color:var(--muted);font-size:11px;min-width:40px;text-align:right}
 .brk{margin-top:12px}
-.brk .bt{font-size:15px;font-weight:700;padding:0 2px 10px}
-.brk-row{display:flex;align-items:center;gap:10px;padding:7px 0;font-size:13px}
+.brk .bt{font-size:15px;font-weight:700;padding:0 2px 10px;display:flex;justify-content:space-between;align-items:baseline}
+.brk-row{display:flex;align-items:center;gap:10px;padding:9px 2px;font-size:13px;border-radius:10px;cursor:pointer}
+.brk-row.on{background:rgba(200,255,61,.1)}
+.brk-row:active{background:rgba(255,255,255,.06)}
 .brk-row .nm{width:84px;color:#cfd8e3;font-weight:600;flex:none;white-space:nowrap}
 .brk-row .bar{flex:1;height:8px;border-radius:4px;background:rgba(255,255,255,.08);overflow:hidden}
 .brk-row .bar i{display:block;height:100%;border-radius:4px}
@@ -1226,7 +1234,7 @@ const DAY = 86400000;
 const Q = new URLSearchParams(location.search);
 const DEMO = Q.has('demo');
 const DB_KEY = DEMO ? 'ranlian_demo_v1' : 'ranlian_v1';
-const APP_VERSION = 'v2.1';
+const APP_VERSION = 'v2.2';
 
 function startOfDay(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
 function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
@@ -1279,12 +1287,19 @@ function allBlocks() {
 }
 function blockTempo(b) { return (b.ex !== 'plank' && b.reps > 0) ? (b.durationMs / 1000) / b.reps : null; }
 function aggBlocks(blocks) {
-  let count = 0, dur = 0, repDur = 0, reps = 0;
+  let count = 0, dur = 0, repDur = 0, reps = 0, holdMax = 0, holdSum = 0;
   for (const b of blocks) {
-    dur += b.durationMs || 0;
-    if (b.ex !== 'plank') { count += b.reps || 0; if (b.reps > 0) { reps += b.reps; repDur += b.durationMs; } }
+    dur += (b.ex === 'plank' ? (b.holdMs || b.durationMs || 0) : (b.durationMs || 0));
+    if (b.ex === 'plank') { count += (b.reps || 1); holdMax = Math.max(holdMax, b.holdMs || b.durationMs || 0); holdSum += b.holdMs || b.durationMs || 0; continue; }
+    count += b.reps || 0;
+    if (b.reps > 0) { reps += b.reps; repDur += b.durationMs; }
   }
-  return { count, dur, tempo: reps ? repDur / 1000 / reps : null };
+  return { count, dur, tempo: reps ? repDur / 1000 / reps : null, holdMax, holdSum };
+}
+function matchFilter(ex, f) {
+  if (f === 'all') return true;
+  if (f === 'aero') return ex.startsWith('aero');
+  return ex === f;
 }
 function todayBlocks() {
   const t0 = startOfDay(new Date()).getTime();
@@ -1402,10 +1417,10 @@ function buildBuckets(period) {
   }
   return { cur, prev, title: `${y} 年`, curName: '今年', prevName: '去年' };
 }
-function seriesFromBuckets(buckets) {
+function seriesFromBuckets(buckets, filter = 'all') {
   const blocks = allBlocks();
   return buckets.map(bk => {
-    const bs = blocks.filter(b => b.start >= bk.start && b.start < bk.end);
+    const bs = blocks.filter(b => b.start >= bk.start && b.start < bk.end && matchFilter(b.ex, filter));
     return { ...bk, blocks: bs, ...aggBlocks(bs) };
   });
 }
@@ -1459,7 +1474,7 @@ function weekAwards(ws, we) {
 /* ============================================================
    4. 界面渲染：Tab / 首页 / 数据 / 记录 / 设置
 ============================================================ */
-const state = { tab: 'home', period: 'week' };
+const state = { tab: 'home', period: 'week', exFilter: 'all' };
 const ICONS = {
   home: '<svg viewBox="0 0 24 24"><polyline points="3 12 7 12 10 5 14 19 17 12 21 12"/></svg>',
   data: '<svg viewBox="0 0 24 24"><line x1="6" y1="20" x2="6" y2="12"/><line x1="12" y1="20" x2="12" y2="6"/><line x1="18" y1="20" x2="18" y2="14"/></svg>',
@@ -1560,51 +1575,83 @@ function renderHome() {
 }
 
 /* ---------- 数据仪表盘 ---------- */
+const DATA_FILTERS = [
+  { key: 'all', name: '全部', color: '#F2F5F7' },
+  { key: 'pushup', name: '俯卧撑', color: '#C8FF3D' },
+  { key: 'plank', name: '平板支撑', color: '#3DD9FF' },
+  { key: 'twister', name: '臂力棒', color: '#FFB020' },
+  { key: 'aero', name: '有氧', color: '#FF6B8A' },
+];
+function exFilterHTML() {
+  return `<div class="exfilter">${DATA_FILTERS.map(f => `<button class="exf ${state.exFilter === f.key ? 'on' : ''}" data-f="${f.key}"><span class="dot" style="background:${f.color}"></span>${f.name}</button>`).join('')}</div>`;
+}
 function renderData() {
   const p = state.period;
   const el = $('#scr-data');
+  const filter = state.exFilter;
+  const fname = DATA_FILTERS.find(f => f.key === filter).name;
+  const isPlank = filter === 'plank';
   const seg = `<div class="seg">${[['day', '日'], ['week', '周'], ['month', '月'], ['year', '年']].map(([k, n]) => `<button data-p="${k}" class="${p === k ? 'on' : ''}">${n}</button>`).join('')}</div>`;
   let body = '';
   if (p === 'day') {
     const t0 = startOfDay(new Date());
-    const blocks = allBlocks().filter(b => b.start >= t0.getTime() && b.start < t0.getTime() + DAY);
+    const allToday = allBlocks().filter(b => b.start >= t0.getTime() && b.start < t0.getTime() + DAY);
+    const blocks = allToday.filter(b => matchFilter(b.ex, filter));
     const a = aggBlocks(blocks);
-    body += kpiRow([['总次数', `${a.count}<small>次</small>`, ''], ['总时长', fmtClock(a.dur), ''], ['平均节奏', a.tempo ? a.tempo.toFixed(1) + '<small>s</small>' : '--', '']]);
+    if (isPlank) {
+      body += kpiRow([['总时长', fmtClock(a.dur), ''], ['最长单次', fmtClock(a.holdMax), ''], ['完成组数', `${a.count}<small>组</small>`, '']]);
+    } else {
+      body += kpiRow([['总次数', `${a.count}<small>次</small>`, ''], ['总时长', fmtClock(a.dur), ''], ['平均节奏', a.tempo ? a.tempo.toFixed(1) + '<small>s</small>' : '--', '']]);
+    }
     body += `<div class="card today-list" style="margin-top:12px">
-      <div class="bt" style="font-size:15px;font-weight:700;padding:0 2px 8px">今日明细</div>
-      ${blocks.length ? blocks.map(b => `<div class="trow"><span class="tt">${fmtHM(b.start)}</span><span class="dot" style="background:${EX_META[b.ex].color};width:8px;height:8px"></span><span class="tn">${EX_META[b.ex].name}</span><span class="tv">${blockLine(b)}</span></div>`).join('') : '<div class="empty">今天还没有训练记录<br>点下方「训练」开始吧</div>'}
+      <div class="bt" style="font-size:15px;font-weight:700;padding:0 2px 8px">今日明细${filter === 'all' ? '' : ' · ' + fname}</div>
+      ${blocks.length ? blocks.map(b => `<div class="trow"><span class="tt">${fmtHM(b.start)}</span><span class="dot" style="background:${EX_META[b.ex].color};width:8px;height:8px"></span><span class="tn">${EX_META[b.ex].name}</span><span class="tv">${blockLine(b)}</span></div>`).join('') : `<div class="empty">今天还没有${filter === 'all' ? '' : '「' + fname + '」的'}训练记录</div>`}
     </div>`;
-    body += breakdownHTML(blocks);
+    body += breakdownHTML(allToday, filter);
   } else {
     const B = buildBuckets(p);
-    const cur = seriesFromBuckets(B.cur), prev = seriesFromBuckets(B.prev);
+    const cur = seriesFromBuckets(B.cur, filter), prev = seriesFromBuckets(B.prev, filter);
     const curBlocks = cur.flatMap(x => x.blocks), prevBlocks = prev.flatMap(x => x.blocks);
+    const allCurBlocks = seriesFromBuckets(B.cur, 'all').flatMap(x => x.blocks);
     const a = aggBlocks(curBlocks), pa = aggBlocks(prevBlocks);
-    const delta = (cv, pv, inv) => {
+    const delta = (cv, pv) => {
       if (pv == null || pv === 0 || cv == null) return '';
       const d = (cv - pv) / pv * 100;
-      const good = inv ? d < 0 : d > 0;
-      return `<em class="${good ? '' : 'down'}">${d >= 0 ? '↑' : '↓'} ${Math.abs(Math.round(d))}%</em>`;
+      return `<em class="${d >= 0 ? '' : 'down'}">${d >= 0 ? '↑' : '↓'} ${Math.abs(Math.round(d))}%</em>`;
     };
     let tDelta = '';
     if (a.tempo && pa.tempo) { const d = a.tempo - pa.tempo; tDelta = `<em class="${d <= 0 ? '' : 'down'}">${d >= 0 ? '↑' : '↓'} ${Math.abs(d).toFixed(1)}s ${d <= 0 ? '更快' : '更慢'}</em>`; }
-    body += kpiRow([
-      ['总次数', `${a.count}<small>次</small>`, delta(a.count, pa.count)],
-      ['总时长', fmtClock(a.dur), delta(a.dur, pa.dur)],
-      ['平均节奏', a.tempo ? a.tempo.toFixed(1) + '<small>s</small>' : '--', tDelta],
-    ]);
+    if (isPlank) {
+      body += kpiRow([
+        ['总时长', fmtClock(a.dur), delta(a.dur, pa.dur)],
+        ['最长单次', fmtClock(a.holdMax), delta(a.holdMax, pa.holdMax)],
+        ['完成组数', `${a.count}<small>组</small>`, delta(a.count, pa.count)],
+      ]);
+    } else {
+      body += kpiRow([
+        ['总次数', `${a.count}<small>次</small>`, delta(a.count, pa.count)],
+        ['总时长', fmtClock(a.dur), delta(a.dur, pa.dur)],
+        ['平均节奏', a.tempo ? a.tempo.toFixed(1) + '<small>s</small>' : '--', tDelta],
+      ]);
+    }
     const labels = cur.map(x => x.label);
-    const prevLabels = prev.map(x => x.label);
-    // 数量
-    const cnt = cur.map(x => x.count), prevCnt = prev.map(x => x.count);
-    body += chartCard('数量', p === 'year' ? '每月总次数' : '每日总次数', labels, cnt, prevCnt, '#C8FF3D', B.curName, B.prevName, v => String(Math.round(v)), cnt);
-    // 耗时
-    const dur = cur.map(x => x.dur > 0 ? +(x.dur / 60000).toFixed(1) : 0), prevDur = prev.map(x => x.dur > 0 ? +(x.dur / 60000).toFixed(1) : 0);
-    body += chartCard('耗时', p === 'year' ? '每月训练时长（分钟）' : '每日训练时长（分钟）', labels, dur, prevDur, '#FFB020', B.curName, B.prevName, v => `${(+v).toFixed(1)}`);
-    // 节奏
-    const tm = cur.map(x => x.tempo ? +x.tempo.toFixed(2) : null), prevTm = prev.map(x => x.tempo ? +x.tempo.toFixed(2) : null);
-    body += chartCard('节奏', '平均每个动作用时（秒）· 越低越快', labels, tm, prevTm, '#3DD9FF', B.curName, B.prevName, v => v.toFixed(1));
-    // 上周最佳
+    if (!curBlocks.length) {
+      body += `<div class="empty" style="padding:22px 0">这个时间范围内还没有${filter === 'all' ? '' : '「' + fname + '」的'}训练记录</div>`;
+    } else if (isPlank) {
+      const dur = cur.map(x => x.dur > 0 ? +(x.dur / 60000).toFixed(1) : 0), prevDur = prev.map(x => x.dur > 0 ? +(x.dur / 60000).toFixed(1) : 0);
+      body += chartCard('平板支撑 · 耗时', p === 'year' ? '每月累计时长（分钟）' : '每日累计时长（分钟）', labels, dur, prevDur, '#3DD9FF', B.curName, B.prevName, v => `${(+v).toFixed(1)}`);
+      const hold = cur.map(x => x.holdMax > 0 ? +(x.holdMax / 1000).toFixed(1) : null), prevHold = prev.map(x => x.holdMax > 0 ? +(x.holdMax / 1000).toFixed(1) : null);
+      body += chartCard('平板支撑 · 最长单次', p === 'year' ? '每月最长坚持（秒）' : '每日最长一次坚持（秒）', labels, hold, prevHold, '#C8FF3D', B.curName, B.prevName, v => `${Math.round(v)}`);
+    } else {
+      const tag = filter === 'all' ? '' : ' · ' + fname;
+      const cnt = cur.map(x => x.count), prevCnt = prev.map(x => x.count);
+      body += chartCard('数量' + tag, p === 'year' ? '每月总次数' : '每日总次数', labels, cnt, prevCnt, filter === 'all' ? '#C8FF3D' : DATA_FILTERS.find(f => f.key === filter).color, B.curName, B.prevName, v => String(Math.round(v)));
+      const dur = cur.map(x => x.dur > 0 ? +(x.dur / 60000).toFixed(1) : 0), prevDur = prev.map(x => x.dur > 0 ? +(x.dur / 60000).toFixed(1) : 0);
+      body += chartCard('耗时' + tag, p === 'year' ? '每月训练时长（分钟）' : '每日训练时长（分钟）', labels, dur, prevDur, '#FFB020', B.curName, B.prevName, v => `${(+v).toFixed(1)}`);
+      const tm = cur.map(x => x.tempo ? +x.tempo.toFixed(2) : null), prevTm = prev.map(x => x.tempo ? +x.tempo.toFixed(2) : null);
+      body += chartCard('节奏' + tag, '平均每个动作用时（秒）· 越低越快', labels, tm, prevTm, '#3DD9FF', B.curName, B.prevName, v => v.toFixed(1));
+    }
+    // 上周最佳（跨项目综合）
     const lw = lastCompleteWeek();
     const awards = weekAwards(lw.start, lw.end);
     const ws = lw.start, we = addDays(lw.end, -1);
@@ -1612,10 +1659,12 @@ function renderData() {
       <div class="bt">上周最佳 <span>${ws.getMonth() + 1}.${ws.getDate()} – ${we.getMonth() + 1}.${we.getDate()}</span></div>
       ${awards.length ? awards.map(x => `<div class="brow"><span class="ico">${x.ico}</span><span class="lb">${x.lb}</span><span class="vl">${x.vl}</span><span class="dt">${x.dt}</span></div>`).join('') : '<div class="empty" style="padding:18px 0">上周没有训练记录</div>'}
     </div>`;
-    body += breakdownHTML(curBlocks);
+    body += breakdownHTML(allCurBlocks, filter);
   }
-  el.innerHTML = `<div class="dhead"><h2>数据</h2><span>${p === 'day' ? fmtDateCN(new Date()) : buildBuckets(p).title}</span></div>${seg}${body}`;
+  el.innerHTML = `<div class="dhead"><h2>数据</h2><span>${p === 'day' ? fmtDateCN(new Date()) : buildBuckets(p).title}</span></div>${seg}${exFilterHTML()}${body}`;
   el.querySelectorAll('.seg button').forEach(b => b.onclick = () => { state.period = b.dataset.p; renderData(); });
+  el.querySelectorAll('.exf').forEach(b => b.onclick = () => { state.exFilter = b.dataset.f; renderData(); });
+  el.querySelectorAll('.brk-row[data-f]').forEach(r => r.onclick = () => { state.exFilter = r.dataset.f; renderData(); window.scrollTo && 0; el.scrollTop = 0; });
 }
 function kpiRow(items) {
   return `<div class="dkpis">${items.map(([lb, v, d]) => `<div class="dkpi"><span>${lb}</span><b>${v}</b>${d || '<em class="down">&nbsp;</em>'}</div>`).join('')}</div>`;
@@ -1634,22 +1683,24 @@ function blockLine(b) {
   const t = blockTempo(b);
   return `${b.reps} 次${t ? ' · ' + t.toFixed(1) + ' 秒/个' : ''}`;
 }
-function breakdownHTML(blocks) {
+function breakdownHTML(blocks, filter = 'all') {
   const byEx = {};
   for (const b of blocks) {
     const o = byEx[b.ex] = byEx[b.ex] || { reps: 0, dur: 0 };
-    o.reps += b.reps || 0; o.dur += b.durationMs || 0;
+    o.reps += b.reps || 0; o.dur += (b.ex === 'plank' ? (b.holdMs || b.durationMs || 0) : (b.durationMs || 0));
   }
   const list = PLAN_ORDER.filter(ex => byEx[ex]);
   if (!list.length) return '';
   const maxV = Math.max(...list.map(ex => ex === 'plank' ? byEx[ex].dur : byEx[ex].reps), 1);
   return `<div class="card brk">
-    <div class="bt">各动作统计</div>
+    <div class="bt">各动作统计 <span style="font-weight:500;color:var(--muted);font-size:11px">点一行只看该项目</span></div>
     ${list.map(ex => {
     const o = byEx[ex], m = EX_META[ex];
     const v = ex === 'plank' ? o.dur : o.reps;
-    const val = ex === 'plank' ? fmtClock(o.dur) : `${o.reps} 次 · ${(o.dur / 1000 / Math.max(1, o.reps)).toFixed(1)}s/个`;
-    return `<div class="brk-row"><span class="nm"><span class="dot" style="background:${m.color};width:8px;height:8px;margin-right:6px"></span>${m.name}</span><span class="bar"><i style="width:${Math.max(4, Math.round(v / maxV * 100))}%;background:${m.color}"></i></span><span class="val">${val}</span></div>`;
+    const val = ex === 'plank' ? `共 ${fmtClock(o.dur)}` : `${o.reps} 次 · ${(o.dur / 1000 / Math.max(1, o.reps)).toFixed(1)}s/个`;
+    const fkey = ex.startsWith('aero') ? 'aero' : ex;
+    const on = filter !== 'all' && filter === fkey;
+    return `<div class="brk-row ${on ? 'on' : ''}" data-f="${fkey}"><span class="nm"><span class="dot" style="background:${m.color};width:8px;height:8px;margin-right:6px"></span>${m.name}</span><span class="bar"><i style="width:${Math.max(4, Math.round(v / maxV * 100))}%;background:${m.color}"></i></span><span class="val">${val}</span></div>`;
   }).join('')}
   </div>`;
 }
