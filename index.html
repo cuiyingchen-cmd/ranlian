@@ -1234,7 +1234,7 @@ const DAY = 86400000;
 const Q = new URLSearchParams(location.search);
 const DEMO = Q.has('demo');
 const DB_KEY = DEMO ? 'ranlian_demo_v1' : 'ranlian_v1';
-const APP_VERSION = 'v2.3';
+const APP_VERSION = 'v2.4';
 
 function startOfDay(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
 function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
@@ -1877,47 +1877,102 @@ function withTimeout(promise, ms, label) {
       e => { if (!done) { done = true; clearTimeout(timer); reject(e); } });
   });
 }
+function diagPush(msg) {
+  if (!W.diag) W.diag = [];
+  W.diag.push(msg);
+  if (W.diag.length > 8) W.diag.shift();
+}
+function wasmSimdSupported() {
+  try {
+    return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 3, 2, 0, 0, 6, 8, 1, 127, 1, 65, 0, 11, 7, 5, 1, 1, 97, 1, 0, 10, 6, 1, 4, 0, 65, 0, 11]));
+  } catch (e) { return false; }
+}
+// 带进度、带停滞超时的下载，返回 Blob
+async function fetchBlobProgress(url, onProgress, stallMs = 25000) {
+  const ctrl = new AbortController();
+  let lastData = Date.now();
+  const timer = setInterval(() => { if (Date.now() - lastData > stallMs) ctrl.abort(); }, 1000);
+  try {
+    const res = await fetch(url, { signal: ctrl.signal });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (!res.body || !res.body.getReader) {
+      const buf = await res.arrayBuffer();
+      if (onProgress) onProgress(buf.byteLength);
+      return new Blob([buf]);
+    }
+    const reader = res.body.getReader();
+    const chunks = []; let got = 0;
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value); got += value.length; lastData = Date.now();
+      if (onProgress) onProgress(got);
+    }
+    return new Blob(chunks, { type: 'application/octet-stream' });
+  } catch (e) {
+    if (e && e.name === 'AbortError') throw new Error('下载停滞超过 ' + Math.round(stallMs / 1000) + ' 秒（网络太慢或被中断）');
+    throw e;
+  } finally { clearInterval(timer); }
+}
 async function ensureLandmarker() {
   if (W.landmarker) return;
   if (!W.lmPromise) {
     W.lmPromise = (async () => {
       const ld = $('#w-loading');
       const tStart = performance.now();
-      let stageTxt = '正在加载识别模型…';
-      const paint = () => { if (ld && !ld.classList.contains('hidden')) { ld.dataset.plain = '0'; ld.textContent = `${stageTxt} 已等待 ${Math.round((performance.now() - tStart) / 1000)} 秒`; } };
+      W.diag = [];
+      W.loadStageText = '正在准备识别组件…';
+      const paint = () => { if (ld && !ld.classList.contains('hidden')) { ld.dataset.plain = '0'; ld.textContent = `${W.loadStageText} · 已等待 ${Math.round((performance.now() - tStart) / 1000)} 秒`; } };
       if (W.loadTicker) clearInterval(W.loadTicker);
-      W.loadTicker = setInterval(paint, 1000);
+      W.loadTicker = setInterval(paint, 500);
+      let modelUrl = null;
       try {
         const vision = window.__VISION__ || (await import('./vendor/vision_bundle.mjs'));
         if (!vision || !vision.FilesetResolver) throw new Error('识别库未加载');
-        stageTxt = '正在加载识别组件…';
-        const fileset = await withTimeout(vision.FilesetResolver.forVisionTasks('./vendor/wasm'), 30000, '识别组件加载');
+        // 1) 预下载 wasm（显示下载进度），再初始化 FilesetResolver
+        const wasmFile = wasmSimdSupported() ? 'vision_wasm_internal.wasm' : 'vision_wasm_nosimd_internal.wasm';
+        const t1 = performance.now();
+        W.loadStageText = '正在下载识别组件';
+        await fetchBlobProgress('./vendor/wasm/' + wasmFile, got => { W.loadStageText = `正在下载识别组件 ${(got / 1048576).toFixed(1)} MB`; });
+        diagPush(`组件下载 ${Math.round(performance.now() - t1)}ms`);
+        W.loadStageText = '正在加载识别组件…';
+        const fileset = await withTimeout(vision.FilesetResolver.forVisionTasks('./vendor/wasm'), 30000, '识别组件初始化');
+        // 2) 预下载模型文件（显示进度），再用本地 Blob 初始化（避免内部下载卡住无反馈）
+        const t2 = performance.now();
+        W.loadStageText = '正在下载识别模型';
+        const modelBlob = await fetchBlobProgress('./models/pose_landmarker_lite.task', got => { W.loadStageText = `正在下载识别模型 ${(got / 1048576).toFixed(1)} MB`; });
+        modelUrl = URL.createObjectURL(modelBlob);
+        diagPush(`模型下载 ${Math.round(performance.now() - t2)}ms ${(modelBlob.size / 1048576).toFixed(1)}MB`);
         const ios = isIOSDevice();
-        // iOS Safari 的 WebGL2 下 GPU 委托经常卡死/失败：iOS 直接用 CPU 委托，给足时间；其他平台先 GPU 再回退 CPU
-        const order = ios ? ['CPU'] : ['GPU', 'CPU'];
+        // iOS Safari 的 WebGL2 下 GPU 委托经常卡死/失败：iOS 先 CPU，失败再试 GPU；其他平台先 GPU 再回退 CPU
+        const order = ios ? ['CPU', 'GPU'] : ['GPU', 'CPU'];
         let lastErr = null;
         for (const delegate of order) {
-          stageTxt = `正在加载识别模型（${delegate}）…首次加载较慢，请稍候，不要退出`;
+          W.loadStageText = `正在初始化识别模型（${delegate}）…首次较慢请稍候`;
           paint();
           const opts = {
-            baseOptions: { modelAssetPath: './models/pose_landmarker_lite.task', delegate },
+            baseOptions: { modelAssetPath: modelUrl, delegate },
             runningMode: 'VIDEO', numPoses: 1,
             minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
           };
+          const t3 = performance.now();
           try {
             const p = vision.PoseLandmarker.createFromOptions(fileset, opts);
             p.catch(() => { }); // 防止超时后出现未处理的 rejection
-            W.landmarker = await withTimeout(p, delegate === 'CPU' ? 60000 : 15000, `模型加载(${delegate})`);
+            W.landmarker = await withTimeout(p, delegate === 'CPU' ? 90000 : 20000, `模型初始化(${delegate})`);
             W.delegate = delegate;
+            diagPush(`初始化(${delegate}) ${Math.round(performance.now() - t3)}ms 成功`);
             return;
           } catch (e) {
             lastErr = e;
             W.landmarker = null;
+            diagPush(`初始化(${delegate}) ${Math.round(performance.now() - t3)}ms 失败: ${e && (e.message || e)}`);
           }
         }
         throw lastErr || new Error('模型初始化失败');
       } finally {
         if (W.loadTicker) { clearInterval(W.loadTicker); W.loadTicker = null; }
+        if (modelUrl) setTimeout(() => { try { URL.revokeObjectURL(modelUrl); } catch (e) { } }, 15000);
       }
     })();
     W.lmPromise.catch(() => { W.lmPromise = null; }); // 失败后允许重试
@@ -1990,7 +2045,8 @@ async function startWorkout(opts) {
       console.error(e);
       W.active = false; W.phase = 'idle';
       const detail = (stage === 'camera' ? '摄像头打开失败：' : '识别模型加载失败：') + camErrText(e);
-      ld.innerHTML = `无法打开摄像头或加载模型<br><span style="font-size:13px;color:var(--muted);line-height:1.6">${esc(detail)}</span><br><span style="font-size:11px;color:#66727f">版本 ${APP_VERSION} · 阶段 ${stage}${e && e.name ? ' · ' + esc(e.name) : ''}</span><br><br><button class="btn-sm lime" id="w-retry">重试</button> <button class="btn-sm" id="w-demo-fallback">用演示模式预览</button> <button class="btn-sm" id="w-abort">返回</button>`;
+      const diagTxt = (stage === 'model' && W.diag && W.diag.length) ? `<div style="font-size:11px;color:#7c8896;line-height:1.8;margin-top:8px;text-align:left;max-width:300px;margin-left:auto;margin-right:auto">${W.diag.map(esc).join('<br>')}</div>` : '';
+      ld.innerHTML = `无法打开摄像头或加载模型<br><span style="font-size:13px;color:var(--muted);line-height:1.6">${esc(detail)}</span><br><span style="font-size:11px;color:#66727f">版本 ${APP_VERSION} · 阶段 ${stage}${e && e.name ? ' · ' + esc(e.name) : ''}</span>${diagTxt}<br><button class="btn-sm lime" id="w-retry">重试</button> <button class="btn-sm" id="w-demo-fallback">用演示模式预览</button> <button class="btn-sm" id="w-abort">返回</button>`;
       const rt = $('#w-retry'), fb = $('#w-demo-fallback'), ab = $('#w-abort');
       if (rt) rt.onclick = () => { ld.classList.add('hidden'); cleanupWorkout(); startWorkout(opts); };
       if (fb) fb.onclick = () => { ld.classList.add('hidden'); W.demoFallback = true; W.active = true; $('#cam').style.display = 'none'; $('#demo-bg').classList.remove('hidden'); W.lastFrameT = performance.now(); cancelAnimationFrame(W.raf); W.raf = requestAnimationFrame(loop); beginSession(); };
