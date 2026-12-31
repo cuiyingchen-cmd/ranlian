@@ -1234,7 +1234,7 @@ const DAY = 86400000;
 const Q = new URLSearchParams(location.search);
 const DEMO = Q.has('demo');
 const DB_KEY = DEMO ? 'ranlian_demo_v1' : 'ranlian_v1';
-const APP_VERSION = 'v2.2';
+const APP_VERSION = 'v2.3';
 
 function startOfDay(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
 function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
@@ -1881,33 +1881,44 @@ async function ensureLandmarker() {
   if (W.landmarker) return;
   if (!W.lmPromise) {
     W.lmPromise = (async () => {
-      const vision = window.__VISION__ || (await import('./vendor/vision_bundle.mjs'));
-      if (!vision || !vision.FilesetResolver) throw new Error('识别库未加载');
-      const fileset = await withTimeout(vision.FilesetResolver.forVisionTasks('./vendor/wasm'), 25000, '识别组件下载');
-      const ios = isIOSDevice();
-      // 先 GPU（快、省电），超过时限或失败则自动回退 CPU
-      const order = ['GPU', 'CPU'];
-      let lastErr = null;
-      for (const delegate of order) {
-        const ld = $('#w-loading');
-        if (ld && !ld.classList.contains('hidden')) ld.textContent = `正在加载识别模型（${delegate}）…首次约 3–10 秒`;
-        const opts = {
-          baseOptions: { modelAssetPath: './models/pose_landmarker_lite.task', delegate },
-          runningMode: 'VIDEO', numPoses: 1,
-          minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
-        };
-        try {
-          const p = vision.PoseLandmarker.createFromOptions(fileset, opts);
-          p.catch(() => { }); // 防止超时后出现未处理的 rejection
-          W.landmarker = await withTimeout(p, ios ? 12000 : 15000, `模型加载(${delegate})`);
-          W.delegate = delegate;
-          return;
-        } catch (e) {
-          lastErr = e;
-          W.landmarker = null;
+      const ld = $('#w-loading');
+      const tStart = performance.now();
+      let stageTxt = '正在加载识别模型…';
+      const paint = () => { if (ld && !ld.classList.contains('hidden')) { ld.dataset.plain = '0'; ld.textContent = `${stageTxt} 已等待 ${Math.round((performance.now() - tStart) / 1000)} 秒`; } };
+      if (W.loadTicker) clearInterval(W.loadTicker);
+      W.loadTicker = setInterval(paint, 1000);
+      try {
+        const vision = window.__VISION__ || (await import('./vendor/vision_bundle.mjs'));
+        if (!vision || !vision.FilesetResolver) throw new Error('识别库未加载');
+        stageTxt = '正在加载识别组件…';
+        const fileset = await withTimeout(vision.FilesetResolver.forVisionTasks('./vendor/wasm'), 30000, '识别组件加载');
+        const ios = isIOSDevice();
+        // iOS Safari 的 WebGL2 下 GPU 委托经常卡死/失败：iOS 直接用 CPU 委托，给足时间；其他平台先 GPU 再回退 CPU
+        const order = ios ? ['CPU'] : ['GPU', 'CPU'];
+        let lastErr = null;
+        for (const delegate of order) {
+          stageTxt = `正在加载识别模型（${delegate}）…首次加载较慢，请稍候，不要退出`;
+          paint();
+          const opts = {
+            baseOptions: { modelAssetPath: './models/pose_landmarker_lite.task', delegate },
+            runningMode: 'VIDEO', numPoses: 1,
+            minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5,
+          };
+          try {
+            const p = vision.PoseLandmarker.createFromOptions(fileset, opts);
+            p.catch(() => { }); // 防止超时后出现未处理的 rejection
+            W.landmarker = await withTimeout(p, delegate === 'CPU' ? 60000 : 15000, `模型加载(${delegate})`);
+            W.delegate = delegate;
+            return;
+          } catch (e) {
+            lastErr = e;
+            W.landmarker = null;
+          }
         }
+        throw lastErr || new Error('模型初始化失败');
+      } finally {
+        if (W.loadTicker) { clearInterval(W.loadTicker); W.loadTicker = null; }
       }
-      throw lastErr || new Error('模型初始化失败');
     })();
     W.lmPromise.catch(() => { W.lmPromise = null; }); // 失败后允许重试
   }
@@ -1972,7 +1983,7 @@ async function startWorkout(opts) {
       // 1) 先申请摄像头：iOS 要求在用户点击的手势内触发权限弹窗，放到 await 模型之后会被拒
       await startCamera();
       stage = 'model';
-      ld.textContent = '正在加载识别模型…首次约 3–10 秒';
+      ld.textContent = '正在加载识别模型…首次加载较慢，请稍候';
       // 2) 再加载姿态模型
       await ensureLandmarker();
     } catch (e) {
