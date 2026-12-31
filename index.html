@@ -59,7 +59,6 @@
     </div>
 
     <div id="w-coach" class="coach-bubble hidden"></div>
-    <div id="w-next" class="next-pill hidden"></div>
     <div id="w-music" class="music-mini hidden"></div>
     <div id="w-progress" class="progress hidden"><div class="pbar"><i id="w-pbar"></i></div><span id="w-ptime">00:00 / 00:45</span></div>
     <div id="w-hint" class="w-hint hidden"></div>
@@ -71,8 +70,7 @@
 
     <div id="w-controls">
       <button class="cbtn pause" id="w-pause"><svg viewBox="0 0 24 24"><line x1="8" y1="5" x2="8" y2="19"/><line x1="16" y1="5" x2="16" y2="19"/></svg><span>暂停</span></button>
-      <button class="cbtn save" id="w-nextbtn"><svg viewBox="0 0 24 24"><polyline points="9 6 15 12 9 18"/></svg><span>下一个</span></button>
-      <button class="cbtn stop" id="w-stop"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg><span>结束</span></button>
+      <button class="cbtn stop" id="w-stop"><svg viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg><span>结束并保存</span></button>
     </div>
   </div>
 
@@ -414,6 +412,9 @@ class AutoClassifier {
       ex = range('elbow') > 18 ? EX.PUSHUP : EX.PLANK;
     } else {
       const liftMax = Math.max(...b.map(f => f.lift));
+      const wristRange = range('wristRatio');
+      const elbowRange = range('elbow');
+      const elbowAvg = avg('elbow');
       if (liftMax > -0.02) {
         // 站立且出现「膝盖抬到髋部附近或以上」→ 有氧动作族
         const clapLow = b.filter(f => f.clapLow).length >= 2;
@@ -421,8 +422,14 @@ class AutoClassifier {
         if (clapLow) ex = EX.AERO1;
         else if (handsNearHead) ex = EX.AERO2;
         else ex = EX.AERO3;
-      } else if (range('wristRatio') > 0.35 && avg('handsBelow') > 0.3) {
+      } else if (wristRange > 0.35 && avg('handsBelow') > 0.25) {
         ex = EX.TWISTER;
+      } else if (elbowRange > 18 && wristRange < 0.3 && avg('handsBelow') > 0.05) {
+        // 正面视角俯卧撑：肘关节反复屈伸，双手位置基本不动
+        ex = EX.PUSHUP;
+      } else if (elbowRange <= 12 && elbowAvg > 50 && elbowAvg < 125 && avg('handsBelow') > 0.1) {
+        // 正面视角平板支撑：前臂撑地（肘角约 90°）且保持不动
+        ex = EX.PLANK;
       }
     }
     if (!ex) return this.current;
@@ -907,7 +914,8 @@ function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<':
 ============================================================ */
 const DEFAULTS = {
   voice: true, music: true, track: 0,
-  goals: { pushup: 60, plankSec: 120, twister: 40, aeroSec: 45 },
+  planSel: ['pushup', 'plank', 'twister', 'aero'],
+  goals: { pushup: 60, plankSec: 120, twister: 40, aeroGroupBeats: 32 },
   twisterCal: null,
 };
 let DB = loadDB();
@@ -1138,24 +1146,49 @@ function renderScreen() {
 }
 
 /* ---------- 首页 ---------- */
+const HOME_ITEMS = [
+  { key: 'pushup', name: '俯卧撑', color: '#C8FF3D', sub: '自动计数' },
+  { key: 'plank', name: '平板支撑', color: '#3DD9FF', sub: '自动计时' },
+  { key: 'twister', name: '臂力棒', color: '#FFB020', sub: '自动计数' },
+  { key: 'aero', name: '有氧运动', color: '#FF6B8A', sub: '4 个动作 · 自动识别 · 按拍计大组' },
+];
+function isStandaloneApp() {
+  return (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+}
+function getPlanSel() {
+  const s = DB.settings.planSel;
+  return Array.isArray(s) ? s.filter(k => HOME_ITEMS.some(it => it.key === k)) : HOME_ITEMS.map(it => it.key);
+}
 function renderHome() {
   const t = todayBlocks();
   const a = aggBlocks(t);
   const g = DB.settings.goals;
+  const sel = getPlanSel();
   const push = t.filter(b => b.ex === 'pushup').reduce((s, b) => s + b.reps, 0);
   const tw = t.filter(b => b.ex === 'twister').reduce((s, b) => s + b.reps, 0);
   const plankMax = t.filter(b => b.ex === 'plank').reduce((m, b) => Math.max(m, b.holdMs || 0), 0);
-  const aeroMs = t.filter(b => b.ex.startsWith('aero')).reduce((s, b) => s + b.durationMs, 0);
-  const aeroTargetMs = (g.aeroSec || 45) * 4 * 1000;
+  const aeroBlocks = t.filter(b => b.ex.startsWith('aero'));
+  const aeroMs = aeroBlocks.reduce((s, b) => s + b.durationMs, 0);
+  const aeroReps = aeroBlocks.reduce((s, b) => s + b.reps, 0);
   const now = new Date();
   const durTxt = a.dur >= 3600000 ? `${Math.floor(a.dur / 3600000)}h${pad2(Math.floor((a.dur % 3600000) / 60000))}m` : fmtClock(a.dur);
-  const row = (color, name, goalTxt, done) => `
-    <div class="prow">
-      <span class="dot" style="background:${color}"></span>
-      <span class="pname">${name}</span>
-      <span class="pgoal">${goalTxt}</span>
-      <span class="pcheck ${done ? 'done' : ''}"><svg viewBox="0 0 24 24"><polyline points="5 12 10 17 19 7"/></svg></span>
-    </div>`;
+  const prog = {
+    pushup: g.pushup > 0 ? `${push} / ${g.pushup} 次` : `${push} 次`,
+    plank: g.plankSec > 0 ? `${fmtClock(plankMax)} / ${fmtClock(g.plankSec * 1000)}` : fmtClock(plankMax),
+    twister: g.twister > 0 ? `${tw} / ${g.twister} 次` : `${tw} 次`,
+    aero: `${aeroReps} 次 · ${fmtClock(aeroMs)}`,
+  };
+  const row = (it) => {
+    const on = sel.includes(it.key);
+    return `<button class="prow ${on ? 'sel' : ''}" data-item="${it.key}">
+      <span class="dot" style="background:${it.color}"></span>
+      <span class="pname">${it.name}<small class="psub">${it.sub}</small></span>
+      <span class="pgoal">${prog[it.key]}</span>
+      <span class="pcheck"><svg viewBox="0 0 24 24"><polyline points="5 12 10 17 19 7"/></svg></span>
+    </button>`;
+  };
+  const tipHidden = (() => { try { return localStorage.getItem('ranlian_tip_off') === '1'; } catch (e) { return false; } })();
+  const showTip = !isStandaloneApp() && !tipHidden;
   $('#scr-home').innerHTML = `
     <div class="date">${fmtDateCN(now)}</div>
     <div class="hello">今天练什么？</div>
@@ -1164,19 +1197,24 @@ function renderHome() {
       <div class="kpi"><b>${durTxt}</b><span>今日时长</span></div>
       <div class="kpi"><b>${streakDays()}<small>天</small></b><span>连续打卡</span></div>
     </div>
-    <div class="sec">今日计划</div>
-    <div class="plan">
-      ${row('#C8FF3D', '俯卧撑', g.pushup > 0 ? `${push} / ${g.pushup} 次` : `${push} 次`, g.pushup > 0 && push >= g.pushup)}
-      ${row('#3DD9FF', '平板支撑', g.plankSec > 0 ? `${fmtClock(plankMax)} / ${fmtClock(g.plankSec * 1000)}` : fmtClock(plankMax), g.plankSec > 0 && plankMax >= g.plankSec * 1000)}
-      ${row('#FFB020', '臂力棒', g.twister > 0 ? `${tw} / ${g.twister} 次` : `${tw} 次`, g.twister > 0 && tw >= g.twister)}
-      ${row('#FF6B8A', '有氧四连', `${Math.round(aeroMs / 60000)} / ${Math.round(aeroTargetMs / 60000)} 分钟`, aeroMs >= aeroTargetMs)}
-    </div>
+    ${showTip ? `<div class="install-tip"><span>装成 App：点 Safari 底部的「分享」→「添加到主屏幕」，以后从桌面图标全屏打开，没有地址栏。</span><button id="tip-close">知道了</button></div>` : ''}
+    <div class="sec">选择今天要练的项目</div>
+    <div class="plan">${HOME_ITEMS.map(row).join('')}</div>
+    <div class="plan-hint">点一下项目名即可勾选 / 取消。开始后<strong style="color:#cfd8e3">不用碰手机</strong>：你随时换动作（比如俯卧撑↔平板↔臂力棒，或者换有氧动作），App 会自动识别并分别记录。</div>
     <div class="home-cta">
-      <button class="btn-primary" id="btn-start"><svg viewBox="0 0 24 24"><polygon points="7 4 20 12 7 20"/></svg>开始训练</button>
-      <button class="btn-ghost" id="btn-free">自由训练 · 自选动作</button>
+      <button class="btn-primary" id="btn-start" ${sel.length ? '' : 'disabled'}><svg viewBox="0 0 24 24"><polygon points="7 4 20 12 7 20"/></svg>开始训练${sel.length ? '' : '（先勾选项目）'}</button>
+      <div style="text-align:center;font-size:12px;color:var(--muted);line-height:1.6">本次将记录：${sel.length ? sel.map(k => HOME_ITEMS.find(i => i.key === k).name).join(' · ') : '未选择'}</div>
     </div>`;
-  $('#btn-start').onclick = () => startWorkout({ plan: PLAN_ORDER.slice() });
-  $('#btn-free').onclick = openFreeSheet;
+  const tc = $('#tip-close');
+  if (tc) tc.onclick = () => { try { localStorage.setItem('ranlian_tip_off', '1'); } catch (e) { } renderHome(); };
+  $('#scr-home').querySelectorAll('.prow').forEach(b => b.onclick = () => {
+    const k = b.dataset.item;
+    let cur = getPlanSel();
+    if (cur.includes(k)) cur = cur.filter(x => x !== k); else cur = HOME_ITEMS.map(i => i.key).filter(x => x === k || cur.includes(x));
+    DB.settings.planSel = cur;
+    saveDB(); renderHome();
+  });
+  $('#btn-start').onclick = () => { const s = getPlanSel(); if (s.length) startWorkout({ items: s }); };
 }
 
 /* ---------- 数据仪表盘 ---------- */
@@ -1319,7 +1357,7 @@ function renderSettings() {
       <div class="set-row"><div class="sl">俯卧撑（次）</div><input class="num-input" type="number" inputmode="numeric" min="0" max="999" id="g-pushup" value="${g.pushup}"></div>
       <div class="set-row"><div class="sl">平板支撑（秒）</div><input class="num-input" type="number" inputmode="numeric" min="0" max="3600" step="10" id="g-plank" value="${g.plankSec}"></div>
       <div class="set-row"><div class="sl">臂力棒（次）</div><input class="num-input" type="number" inputmode="numeric" min="0" max="999" id="g-twister" value="${g.twister}"></div>
-      <div class="set-row"><div class="sl">有氧每个动作（秒）<div class="sd">有氧四连每个动作的倒计时时长</div></div><input class="num-input" type="number" inputmode="numeric" min="10" max="600" step="5" id="g-aero" value="${g.aeroSec}"></div>
+      <div class="set-row"><div class="sl">有氧每个大组的拍数<div class="sd">默认 32 拍（四八拍）：每做一个动作数到这个数的倍数，就报「第 N 组完成」</div></div><input class="num-input" type="number" inputmode="numeric" min="8" max="128" step="4" id="g-beats" value="${g.aeroGroupBeats}"></div>
     </div>
     <div class="set-title">臂力棒校准</div>
     <div class="set-card">
@@ -1337,8 +1375,8 @@ function renderSettings() {
   bindToggle('#sw-voice', 'voice'); bindToggle('#sw-music', 'music');
   $('#sel-track').onchange = e => { s.track = +e.target.value; saveDB(); };
   const bindNum = (id, key, min, max) => $(id).onchange = e => { const v = clamp(Math.round(+e.target.value || 0), min, max); g[key] = v; e.target.value = v; saveDB(); };
-  bindNum('#g-pushup', 'pushup', 0, 999); bindNum('#g-plank', 'plankSec', 0, 3600); bindNum('#g-twister', 'twister', 0, 999); bindNum('#g-aero', 'aeroSec', 10, 600);
-  $('#btn-cal').onclick = () => startWorkout({ plan: [EX.TWISTER], calibrate: true });
+  bindNum('#g-pushup', 'pushup', 0, 999); bindNum('#g-plank', 'plankSec', 0, 3600); bindNum('#g-twister', 'twister', 0, 999); bindNum('#g-beats', 'aeroGroupBeats', 8, 128);
+  $('#btn-cal').onclick = () => startWorkout({ items: [EX.TWISTER], calibrate: true });
   $('#btn-export').onclick = () => {
     const blob = new Blob([JSON.stringify(DB, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -1376,7 +1414,7 @@ function toast(msg) {
 function openFreeSheet() {
   const items = PLAN_ORDER.map(ex => {
     const m = EX_META[ex];
-    const sub = m.mode === 'hold' ? '计时 · 看谁撑得久' : ex.startsWith('aero') ? `计时 ${DB.settings.goals.aeroSec} 秒 · 自动配乐` : '自动计数';
+    const sub = m.mode === 'hold' ? '计时 · 看谁撑得久' : ex.startsWith('aero') ? '按拍计大组 · 自动配乐' : '自动计数';
     return `<button class="ex-btn" data-ex="${ex}"><span class="dot" style="background:${m.color}"></span><span>${m.name}<small>${sub}</small></span></button>`;
   }).join('');
   const el = $('#sheet');
@@ -1394,8 +1432,8 @@ function openFreeSheet() {
   $('#sheet-close').onclick = closeSheet;
   el.querySelectorAll('.ex-btn').forEach(b => b.onclick = () => {
     closeSheet();
-    if (b.dataset.auto) startWorkout({ plan: [], auto: true });
-    else startWorkout({ plan: [b.dataset.ex] });
+    if (b.dataset.auto) startWorkout({ items: ['pushup', 'plank', 'twister', 'aero'] });
+    else startWorkout({ items: [b.dataset.ex] });
   });
 }
 function closeSheet() { $('#sheet').classList.add('hidden'); $('#sheet').innerHTML = ''; }
@@ -1409,7 +1447,7 @@ voice.onDuck = on => music.duck(on);
 voice.enabled = DB.settings.voice;
 
 const W = {
-  active: false, plan: [], planIdx: -1, autoMode: false, calibrate: false,
+  active: false, items: [], calibrate: false, singleEx: null, pendingSingle: false,
   ex: null, det: null, block: null, blocks: [],
   phase: 'idle', paused: false,   // idle | countdown | running | paused
   tAct: 0, lastFrameT: 0, cdEnd: 0, cdShown: -1,
@@ -1418,9 +1456,18 @@ const W = {
   raf: 0, landmarker: null, lmPromise: null,
   coachTimer: 0, lastPaceT: 0, intervals: [],
   musicStarted: false, wakeLock: null,
-  lastUiT: 0, demoEx: null,
+  lastUiT: 0, demoEx: null, demoDefault: 'pushup',
   lostHint: 0, lostShown: false,
 };
+function allowedExercises() {
+  if (W.calibrate) return ['twister'];
+  const out = [];
+  for (const it of W.items) {
+    if (it === 'aero') out.push(EX.AERO1, EX.AERO2, EX.AERO3, EX.AERO4);
+    else if (PLAN_ORDER.includes(it)) out.push(it);
+  }
+  return out;
+}
 
 /* ---------- 模型 & 摄像头 ---------- */
 function isIOSDevice() {
@@ -1504,13 +1551,15 @@ async function startWorkout(opts) {
   if (W.active) return;
   voice.unlock();
   try { music.unlock(); } catch (e) { }
-  if (!DB.settings.voice) voice.enabled = false; else voice.enabled = true;
+  voice.enabled = !!DB.settings.voice;
+  const items = (opts.items || []).slice();
+  const singleEx = (!opts.calibrate && items.length === 1 && items[0] !== 'aero') ? items[0] : null;
   Object.assign(W, {
-    active: true, plan: opts.plan || [], planIdx: -1, autoMode: !!opts.auto, calibrate: !!opts.calibrate,
+    active: true, items, calibrate: !!opts.calibrate, singleEx, pendingSingle: false,
     ex: null, det: null, block: null, blocks: [], phase: 'idle', paused: false, tAct: 0,
     sessionStart: Date.now(), classifier: new AutoClassifier(), intervals: [], lastPaceT: 0,
     musicStarted: false, cdShown: -1, lostShown: false, lastVT: -1, lastUiT: 0,
-    demoEx: DEMO ? (opts.plan && opts.plan[0] || 'pushup') : null,
+    demoDefault: items.find(x => x !== 'aero') || 'aero1',
   });
   $('#workout').classList.remove('hidden');
   $('#summary').classList.add('hidden');
@@ -1539,7 +1588,7 @@ async function startWorkout(opts) {
       ld.innerHTML = `无法打开摄像头或加载模型<br><span style="font-size:13px;color:var(--muted);line-height:1.6">${esc(detail)}</span><br><br><button class="btn-sm lime" id="w-retry">重试</button> <button class="btn-sm" id="w-demo-fallback">用演示模式预览</button> <button class="btn-sm" id="w-abort">返回</button>`;
       const rt = $('#w-retry'), fb = $('#w-demo-fallback'), ab = $('#w-abort');
       if (rt) rt.onclick = () => { ld.classList.add('hidden'); cleanupWorkout(); startWorkout(opts); };
-      if (fb) fb.onclick = () => { ld.classList.add('hidden'); W.demoFallback = true; W.active = true; $('#cam').style.display = 'none'; $('#demo-bg').classList.remove('hidden'); W.lastFrameT = performance.now(); cancelAnimationFrame(W.raf); W.raf = requestAnimationFrame(loop); beginAutoOrPlan(); };
+      if (fb) fb.onclick = () => { ld.classList.add('hidden'); W.demoFallback = true; W.active = true; $('#cam').style.display = 'none'; $('#demo-bg').classList.remove('hidden'); W.lastFrameT = performance.now(); cancelAnimationFrame(W.raf); W.raf = requestAnimationFrame(loop); beginSession(); };
       if (ab) ab.onclick = () => { ld.classList.add('hidden'); cleanupWorkout(); };
       return;
     }
@@ -1550,7 +1599,7 @@ async function startWorkout(opts) {
   W.lastFrameT = performance.now();
   cancelAnimationFrame(W.raf);
   W.raf = requestAnimationFrame(loop);
-  beginAutoOrPlan();
+  beginSession();
 }
 function camErrText(e) {
   const n = e && e.name || '';
@@ -1565,32 +1614,39 @@ function camErrText(e) {
 }
 function isDemoNow() { return DEMO || !!W.demoFallback; }
 
-function beginAutoOrPlan() {
-  if (W.autoMode) {
-    W.ex = null; W.det = null; W.block = null; W.phase = 'countdown';
-    W.cdEnd = performance.now() + 3400;
+function beginSession() {
+  W.demoDefault = W.items.find(x => x !== 'aero') || 'aero1';
+  if (W.calibrate) { beginBlock('twister', { announce: true }); return; }
+  W.phase = 'countdown';
+  W.cdEnd = performance.now() + 3400;
+  W.cdShown = -1;
+  $('#w-countdown').classList.remove('hidden');
+  if (W.singleEx) {
+    // 只勾选了一个力量/耐力动作：无需分类，直接开始计数
+    W.pendingSingle = true;
+    setupWorkoutUI(W.singleEx);
+    voice.say(['ex_now_prefix', EX_META[W.singleEx].voice], 'coach');
+    voice.say('ready', 'coach');
+  } else {
+    // 多选或包含有氧：训练中自动识别当前动作，无需手动切换
     setupWorkoutUI(null);
     voice.say('ready', 'coach');
-    showCoach('站好，开始做动作，自动识别中…', 3000);
-    return;
+    showCoach('开始做动作，自动识别你在练哪个…', 3400);
   }
-  W.planIdx = 0;
-  beginBlock(W.plan[0], { announce: true });
 }
 
 function setupWorkoutUI(ex) {
   const repsHud = $('#w-hud-reps'), plankHud = $('#w-hud-plank');
-  const musicMini = $('#w-music'), prog = $('#w-progress'), nextPill = $('#w-next');
+  const musicMini = $('#w-music'), prog = $('#w-progress');
   const manual = $('#w-manual');
   const meta = ex ? EX_META[ex] : null;
-  $('#w-exname .rec').className = 'rec' + (meta ? (ex === 'plank' ? ' cyan' : ex.startsWith('aero') ? ' pink' : '') : ' cyan');
   $('#w-exname .rec').style.background = meta ? meta.color : 'var(--cyan)';
   $('#w-exname .rec').style.boxShadow = `0 0 10px ${meta ? meta.color : 'var(--cyan)'}`;
   $('#w-exname-t').textContent = W.calibrate ? '臂力棒 · 校准' : meta ? meta.name : '自动识别';
-  $('#w-exidx').textContent = (!W.autoMode && W.plan.length > 1) ? `${Math.min(W.planIdx + 1, W.plan.length)} / ${W.plan.length}` : '';
+  $('#w-exidx').textContent = '';
   repsHud.classList.toggle('hidden', ex === 'plank');
   plankHud.classList.toggle('hidden', ex !== 'plank');
-  $('#w-reps-label').textContent = ex && ex.startsWith('aero') ? '本组计数' : '本组计数';
+  $('#w-reps-label').textContent = ex && ex.startsWith('aero') ? '当前动作计数' : '本组计数';
   $('#w-reps-label').style.color = meta ? meta.color : 'var(--cyan)';
   $('#w-reps-chips').innerHTML = '';
   $('#w-big-reps').innerHTML = '0<small>次</small>';
@@ -1601,22 +1657,10 @@ function setupWorkoutUI(ex) {
       <div class="bpm">${music.bpm}<small>BPM</small></div>`;
   }
   prog.classList.toggle('hidden', !(ex && ex.startsWith('aero')));
-  const nextEx = (!W.autoMode && W.planIdx + 1 < W.plan.length) ? W.plan[W.planIdx + 1] : null;
-  nextPill.classList.toggle('hidden', !(ex && ex.startsWith('aero') && nextEx));
-  if (nextEx) nextPill.innerHTML = `<div class="pill soft">下一个：${EX_META[nextEx].name}</div>`;
-  manual.classList.toggle('hidden', !(ex === 'twister' && !W.autoMode));
-  // 底部按钮
-  const nextBtn = $('#w-nextbtn');
-  if (W.calibrate || W.autoMode) nextBtn.classList.add('hidden');
-  else {
-    nextBtn.classList.remove('hidden');
-    const hasNext = W.planIdx + 1 < W.plan.length;
-    nextBtn.querySelector('span').textContent = hasNext ? '下一个' : '完成';
-    nextBtn.querySelector('svg').innerHTML = hasNext ? '<polyline points="9 6 15 12 9 18"/>' : '<polyline points="5 12 10 17 19 7"/>';
-  }
+  manual.classList.toggle('hidden', !(ex === 'twister' && !W.calibrate));
   $('#w-pause').querySelector('span').textContent = '暂停';
   $('#w-pause').classList.remove('paused');
-  $('#w-stop').querySelector('span').textContent = W.calibrate ? '取消' : '结束';
+  $('#w-stop').querySelector('span').textContent = W.calibrate ? '取消' : '结束并保存';
   updateVoicePill();
 }
 function updateVoicePill() {
@@ -1633,7 +1677,9 @@ function beginBlock(ex, opts = {}) {
   if (ex === 'twister' && DB.settings.twisterCal) det.setThresholds(DB.settings.twisterCal.hi, DB.settings.twisterCal.lo);
   W.ex = ex; W.det = det;
   W.block = { ex, startWall: Date.now(), activeMs: 0, reps: 0, repTimes: [], holdMs: 0, bpm: null };
-  W.tAct = 0; W.intervals = []; W.lastPaceT = 0; W.paused = false; W.lostShown = false;
+  if (!opts.keepClock) W.tAct = 0; // 自动切换动作时保持同一时钟，避免分类器时间窗错乱
+  if (opts.keepClock) W.classifier = W.classifier || new AutoClassifier();
+  W.intervals = []; W.lastPaceT = 0; W.paused = false; W.lostShown = false;
   W.demoEx = ex;
   setupWorkoutUI(ex);
   if (opts.instant) { W.phase = 'running'; W.lastFrameT = performance.now(); return; }
@@ -1659,11 +1705,15 @@ function loop(now) {
     const sec = Math.ceil(remain / 1000);
     if (sec !== W.cdShown) {
       W.cdShown = sec;
-      if (sec > 0 && sec <= 3) { $('#w-countdown .cd-num').textContent = sec; $('#w-countdown .cd-txt').textContent = W.autoMode && !W.ex ? '准备开始' : '准备'; }
+      if (sec > 0 && sec <= 3) { $('#w-countdown .cd-num').textContent = sec; $('#w-countdown .cd-txt').textContent = '准备'; }
     }
     if (remain <= 0) {
       $('#w-countdown').classList.add('hidden');
       W.phase = 'running'; W.lastFrameT = now; W.tAct = 0;
+      if (W.pendingSingle && W.singleEx) {
+        W.pendingSingle = false;
+        beginBlock(W.singleEx, { instant: true, keepClock: true });
+      }
       if (W.ex && W.ex.startsWith('aero')) startMusic();
     }
   }
@@ -1671,7 +1721,7 @@ function loop(now) {
   // 2) 取姿态
   let raw = null;
   if (isDemoNow()) {
-    const ex = W.ex || 'pushup';
+    const ex = W.ex || W.demoDefault || 'pushup';
     const t = W.tAct;
     const opts = {};
     if (ex === 'plank') { const m = t % 30000; opts.broken = m > 18000 && m < 22000; }
@@ -1700,16 +1750,19 @@ function loop(now) {
 
   // 3) 识别 & 事件
   const p = raw ? prepLandmarks(raw, W.aspect) : null;
-  if (W.autoMode) {
-    if (p) {
-      const ex = W.classifier.update(p, W.tAct);
-      if (ex && ex !== W.ex) {
-        if (W.ex) { finishBlock(); voice.say('a_switch', 'alert'); }
-        beginBlock(ex, { instant: true });
-        voice.say(['ex_now_prefix', EX_META[ex].voice], 'alert');
-        showCoach(`识别到：${EX_META[ex].name}`, 2200);
-        if (ex.startsWith('aero')) startMusic(); else stopMusic();
-      }
+  if (!W.calibrate && p && !W.singleEx) {
+    // 多选或有氧：持续感知当前在做的动作，自动切换
+    const cls = W.classifier.update(p, W.tAct);
+    const allowed = allowedExercises();
+    const ex = (cls && allowed.includes(cls)) ? cls : null;
+    if (ex && ex !== W.ex) {
+      const hadPrev = !!W.ex;
+      if (W.ex) finishBlock();
+      beginBlock(ex, { instant: true, keepClock: true });
+      voice.say(EX_META[ex].voice, 'alert');
+      showCoach(`${hadPrev ? '切换：' : '识别到：'}${EX_META[ex].name}`, 1800);
+      if (ex.startsWith('aero')) startMusic(); else stopMusic();
+      hideHint();
     }
   }
   if (p && W.ex && W.det) {
@@ -1737,12 +1790,7 @@ function loop(now) {
   W.tAct += dt;
   if (W.block) W.block.activeMs += dt;
 
-  // 5) 有氧定时结束
-  if (W.ex && W.ex.startsWith('aero') && !W.autoMode && !W.calibrate) {
-    const limit = (DB.settings.goals.aeroSec || 45) * 1000;
-    if (W.block.activeMs >= limit) { aeroTimedEnd(); }
-  }
-  // 校准完成
+  // 5) 校准完成
   if (W.calibrate && W.ex === 'twister' && W.det.reps >= 3) finishCalibration();
 
   updateHudThrottled(now, true);
@@ -1753,7 +1801,12 @@ function updateHudThrottled(now, force) {
   W.lastUiT = now;
   const b = W.block;
   if (!W.ex || !b) {
-    if (W.autoMode) { $('#w-big-reps').innerHTML = '0<small>次</small>'; $('#w-reps-label').textContent = '自动识别中…'; $('#w-reps-chips').innerHTML = '<span class="chip">站好或趴好，做动作即可</span>'; }
+    if (!W.calibrate) {
+      $('#w-reps-label').textContent = '自动识别中…';
+      $('#w-reps-label').style.color = 'var(--cyan)';
+      $('#w-big-reps').innerHTML = '0<small>次</small>';
+      $('#w-reps-chips').innerHTML = '<span class="chip">直接开始做动作，会自动识别并计数</span>';
+    }
     return;
   }
   if (W.ex === 'plank') {
@@ -1780,9 +1833,13 @@ function updateHudThrottled(now, force) {
     const rpm = avg ? Math.round(60000 / avg) : null;
     chips.push(`<span class="chip ${rpm ? 'good' : ''}">节奏 <b>${rpm || '--'}</b> 次/分</span>`);
     chips.push(`<span class="chip music">音乐 <b>${music.name} · ${music.bpm}</b> BPM</span>`);
-    const limit = (DB.settings.goals.aeroSec || 45) * 1000;
-    $('#w-pbar').style.width = `${clamp(b.activeMs / limit * 100, 0, 100).toFixed(1)}%`;
-    $('#w-ptime').textContent = `${fmtClock(b.activeMs)} / ${fmtClock(limit)}`;
+    const beats = DB.settings.goals.aeroGroupBeats || 32;
+    const inGroup = b.reps % beats;
+    const groups = Math.floor(b.reps / beats);
+    chips.push(`<span class="chip">本组 <b>${inGroup}</b> / ${beats} 拍</span>`);
+    chips.push(`<span class="chip good">已完成 <b>${groups}</b> 大组</span>`);
+    $('#w-pbar').style.width = `${clamp(inGroup / beats * 100, 0, 100).toFixed(1)}%`;
+    $('#w-ptime').textContent = `${inGroup} / ${beats} 拍 · 每 ${beats} 拍算一大组`;
     const mm = $('#w-music');
     mm.querySelector('.mt b').textContent = `♪ ${music.name}`;
     mm.querySelector('.mt span').textContent = music.playing ? '节拍自动跟随你的动作节奏' : '音乐已暂停';
@@ -1820,6 +1877,13 @@ function onRep(e) {
       const bpm = clamp(Math.round(60000 / avg), 100, 156);
       b.bpm = bpm;
       if (DB.settings.music) music.setBpm(bpm);
+    }
+    // 每做一个大组（默认 32 拍 = 四八拍）报一次完成
+    const beats = DB.settings.goals.aeroGroupBeats || 32;
+    if (n % beats === 0) {
+      const k = n / beats;
+      voice.say(['g_group', ...numberKeys(k), 'g_done'], 'alert');
+      showCoach(`第 ${k} 组（${beats} 拍）完成！漂亮！`, 2800);
     }
     return;
   }
@@ -1894,46 +1958,14 @@ function finishBlock() {
     const hold = Math.round(b.holdMs || 0);
     if (hold >= 800) rec = { ex, start: b.startWall, durationMs: hold, reps: 1, holdMs: hold, repTimes: [] };
   } else {
-    if (b.reps > 0) rec = { ex, start: b.startWall, durationMs: Math.round(b.activeMs), reps: b.reps, holdMs: 0, repTimes: b.repTimes.slice(-300), manual: b.manual || 0 };
+    if (b.reps > 0) {
+      rec = { ex, start: b.startWall, durationMs: Math.round(b.activeMs), reps: b.reps, holdMs: 0, repTimes: b.repTimes.slice(-300), manual: b.manual || 0 };
+      if (ex.startsWith('aero')) rec.groups = Math.floor(b.reps / (DB.settings.goals.aeroGroupBeats || 32));
+    }
   }
   if (W.calibrate) rec = null;
   if (rec) W.blocks.push(rec);
   W.block = null; W.det = null;
-}
-
-function aeroTimedEnd() {
-  if (!W.ex || !W.ex.startsWith('aero')) return;
-  finishBlock();
-  stopMusic();
-  const nextIdx = W.planIdx + 1;
-  if (!W.autoMode && nextIdx < W.plan.length) {
-    const nextEx = W.plan[nextIdx];
-    W.planIdx = nextIdx;
-    if (nextEx.startsWith('aero')) {
-      voice.say('a_switch', 'alert');
-      voice.say(['ex_next_prefix', EX_META[nextEx].voice], 'coach');
-      beginBlock(nextEx, { announce: false });
-    } else {
-      finishSession(false);
-    }
-  } else {
-    finishSession(true);
-  }
-}
-
-function nextExercise() {
-  if (W.calibrate) { cancelCalibration(); return; }
-  if (W.autoMode) { finishSession(false); return; }
-  finishBlock();
-  stopMusic();
-  const nextIdx = W.planIdx + 1;
-  if (nextIdx < W.plan.length) {
-    W.planIdx = nextIdx;
-    const nextEx = W.plan[nextIdx];
-    voice.clear();
-    voice.say(['ex_next_prefix', EX_META[nextEx].voice], 'coach');
-    beginBlock(nextEx, { announce: false });
-  } else finishSession(true);
 }
 
 function cancelCalibration() {
@@ -1960,7 +1992,7 @@ function finishCalibration() {
   switchTab('settings');
 }
 
-function finishSession(fullPlan) {
+function finishSession() {
   const inCalib = W.calibrate;
   if (W.block) finishBlock();
   stopMusic();
@@ -1974,7 +2006,7 @@ function finishSession(fullPlan) {
   DB.sessions.push(sess);
   saveDB();
   voice.clear();
-  voice.say(fullPlan ? 'done' : 'finish', 'coach');
+  voice.say('done', 'coach');
   showSummary(sess);
   renderScreen();
 }
@@ -2007,7 +2039,8 @@ function showSummary(sess) {
     <div class="sum-list">${sess.blocks.map(b => {
     const m = EX_META[b.ex];
     const t = blockTempo(b);
-    return `<div class="sum-row"><span class="dot" style="background:${m.color}"></span><span class="nm">${m.name}</span><span class="val">${b.ex === 'plank' ? fmtClock(b.holdMs) : b.reps + ' 次'}</span><span class="meta">${b.ex === 'plank' ? '平板支撑' : fmtClock(b.durationMs) + (t ? ' · ' + t.toFixed(1) + 's/个' : '')}</span></div>`;
+    const meta2 = b.ex.startsWith('aero') && b.groups ? `${b.groups} 大组 · ${fmtClock(b.durationMs)}` + (t ? ' · ' + t.toFixed(1) + 's/个' : '') : (b.ex === 'plank' ? '平板支撑' : fmtClock(b.durationMs) + (t ? ' · ' + t.toFixed(1) + 's/个' : ''));
+    return `<div class="sum-row"><span class="dot" style="background:${m.color}"></span><span class="nm">${m.name}</span><span class="val">${b.ex === 'plank' ? fmtClock(b.holdMs) : b.reps + ' 次'}</span><span class="meta">${meta2}</span></div>`;
   }).join('')}</div>
     <div class="home-cta"><button class="btn-primary" id="sum-ok">完成</button></div>
   </div>`;
@@ -2044,15 +2077,14 @@ $('#w-pause').onclick = () => {
     if (W.ex && W.ex.startsWith('aero')) startMusic();
   }
 };
-$('#w-nextbtn').onclick = nextExercise;
 $('#w-stop').onclick = () => {
   if (W.calibrate) { cancelCalibration(); return; }
-  if (W.phase === 'countdown' && W.block && !W.block.reps && !(W.block.activeMs > 0)) {
+  if ((W.phase === 'countdown' && !W.block) || (!W.block && !W.blocks.length)) {
     // 还没开始就点结束：直接退出
     cleanupWorkout();
     return;
   }
-  finishSession(false);
+  finishSession();
 };
 $('#w-voice').onclick = () => {
   DB.settings.voice = !DB.settings.voice;
@@ -2159,8 +2191,9 @@ function init() {
   if (dv === 'data' || dv === 'history' || dv === 'settings') switchTab(dv);
   else if (dv && (PLAN_ORDER.includes(dv) || dv === 'auto')) {
     setTimeout(() => {
-      if (dv === 'auto') startWorkout({ plan: [], auto: true });
-      else startWorkout({ plan: [dv] });
+      if (dv === 'auto') startWorkout({ items: ['pushup', 'plank', 'twister', 'aero'] });
+      else if (dv.startsWith('aero')) startWorkout({ items: ['aero'] });
+      else startWorkout({ items: [dv] });
     }, 300);
   } else if (Q.get('tab')) switchTab(Q.get('tab'));
 }
