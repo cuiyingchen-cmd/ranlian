@@ -886,7 +886,7 @@ const DAY = 86400000;
 const Q = new URLSearchParams(location.search);
 const DEMO = Q.has('demo');
 const DB_KEY = DEMO ? 'ranlian_demo_v1' : 'ranlian_v1';
-const APP_VERSION = 'v1.2';
+const APP_VERSION = 'v1.3';
 
 function startOfDay(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
 function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
@@ -916,7 +916,7 @@ function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<':
 const DEFAULTS = {
   voice: true, music: true, track: 0,
   planSel: ['pushup', 'plank', 'twister', 'aero'],
-  goals: { pushup: 60, plankSec: 120, twister: 40, aeroGroupBeats: 32 },
+  goals: { aeroGroupBeats: 32 },
   twisterCal: null,
 };
 let DB = loadDB();
@@ -1173,11 +1173,12 @@ function renderHome() {
   const aeroReps = aeroBlocks.reduce((s, b) => s + b.reps, 0);
   const now = new Date();
   const durTxt = a.dur >= 3600000 ? `${Math.floor(a.dur / 3600000)}h${pad2(Math.floor((a.dur % 3600000) / 60000))}m` : fmtClock(a.dur);
+  // 只展示今日已完成的数据，不设任何次数/时间上限
   const prog = {
-    pushup: g.pushup > 0 ? `${push} / ${g.pushup} 次` : `${push} 次`,
-    plank: g.plankSec > 0 ? `${fmtClock(plankMax)} / ${fmtClock(g.plankSec * 1000)}` : fmtClock(plankMax),
-    twister: g.twister > 0 ? `${tw} / ${g.twister} 次` : `${tw} 次`,
-    aero: `${aeroReps} 次 · ${fmtClock(aeroMs)}`,
+    pushup: `今日 ${push} 次`,
+    plank: `今日最长 ${fmtClock(plankMax)}`,
+    twister: `今日 ${tw} 次`,
+    aero: `今日 ${aeroReps} 次 · ${fmtClock(aeroMs)}`,
   };
   const row = (it) => {
     const on = sel.includes(it.key);
@@ -1353,12 +1354,9 @@ function renderSettings() {
       <div class="set-row"><div class="sl">有氧节奏音乐<button class="switch ${s.music ? 'on' : ''}" id="sw-music" style="display:block;margin-top:6px"></button></div></div>
       <div class="set-row"><div class="sl">音乐风格<select class="sel" id="sel-track">${TRACK_NAMES.map((n, i) => `<option value="${i}" ${s.track === i ? 'selected' : ''}>${n}</option>`).join('')}</select></div></div>
     </div>
-    <div class="set-title">每日目标</div>
+    <div class="set-title">有氧运动</div>
     <div class="set-card">
-      <div class="set-row"><div class="sl">俯卧撑（次）</div><input class="num-input" type="number" inputmode="numeric" min="0" max="999" id="g-pushup" value="${g.pushup}"></div>
-      <div class="set-row"><div class="sl">平板支撑（秒）</div><input class="num-input" type="number" inputmode="numeric" min="0" max="3600" step="10" id="g-plank" value="${g.plankSec}"></div>
-      <div class="set-row"><div class="sl">臂力棒（次）</div><input class="num-input" type="number" inputmode="numeric" min="0" max="999" id="g-twister" value="${g.twister}"></div>
-      <div class="set-row"><div class="sl">有氧每个大组的拍数<div class="sd">默认 32 拍（四八拍）：每做一个动作数到这个数的倍数，就报「第 N 组完成」</div></div><input class="num-input" type="number" inputmode="numeric" min="8" max="128" step="4" id="g-beats" value="${g.aeroGroupBeats}"></div>
+      <div class="set-row"><div class="sl">每个大组的拍数<div class="sd">默认 32 拍（四八拍）：每数到这个数的倍数，就报「第 N 组完成」并重新计数</div></div><input class="num-input" type="number" inputmode="numeric" min="8" max="128" step="4" id="g-beats" value="${g.aeroGroupBeats ?? 32}"></div>
     </div>
     <div class="set-title">臂力棒校准</div>
     <div class="set-card">
@@ -1376,7 +1374,7 @@ function renderSettings() {
   bindToggle('#sw-voice', 'voice'); bindToggle('#sw-music', 'music');
   $('#sel-track').onchange = e => { s.track = +e.target.value; saveDB(); };
   const bindNum = (id, key, min, max) => $(id).onchange = e => { const v = clamp(Math.round(+e.target.value || 0), min, max); g[key] = v; e.target.value = v; saveDB(); };
-  bindNum('#g-pushup', 'pushup', 0, 999); bindNum('#g-plank', 'plankSec', 0, 3600); bindNum('#g-twister', 'twister', 0, 999); bindNum('#g-beats', 'aeroGroupBeats', 8, 128);
+  bindNum('#g-beats', 'aeroGroupBeats', 8, 128);
   $('#btn-cal').onclick = () => startWorkout({ items: [EX.TWISTER], calibrate: true });
   $('#btn-export').onclick = () => {
     const blob = new Blob([JSON.stringify(DB, null, 2)], { type: 'application/json' });
@@ -1673,8 +1671,8 @@ function updateVoicePill() {
 }
 
 function beginBlock(ex, opts = {}) {
-  const g = DB.settings.goals;
-  const det = makeDetector(ex, { goalSec: g.plankSec || 0, prMs: plankPR() });
+  // 只记录，不设任何上限/目标
+  const det = makeDetector(ex, { prMs: plankPR() });
   if (ex === 'twister' && DB.settings.twisterCal) det.setThresholds(DB.settings.twisterCal.hi, DB.settings.twisterCal.lo);
   W.ex = ex; W.det = det;
   W.block = { ex, startWall: Date.now(), activeMs: 0, reps: 0, repTimes: [], holdMs: 0, bpm: null };
@@ -1813,15 +1811,14 @@ function updateHudThrottled(now, force) {
   if (W.ex === 'plank') {
     const hold = W.det ? W.det.holdMs : 0;
     $('#w-big-plank').textContent = fmtClock(hold);
-    const g = DB.settings.goals.plankSec || 120;
     const pr = plankPR();
-    $('#w-plank-sub').textContent = W.det && W.det.holding ? `已坚持 · 目标 ${fmtClock(g * 1000)}` : (hold > 300 ? '姿势散了，恢复中…' : '准备开始');
+    $('#w-plank-sub').textContent = W.det && W.det.holding ? '已坚持 · 每 30 秒报时' : (hold > 300 ? '姿势散了，恢复中…' : '准备开始');
     const ring = $('#w-ring');
     const nextM = Math.max(30000, Math.ceil((hold + 1) / 30000) * 30000);
     const frac = clamp(hold / nextM, 0, 1);
     ring.setAttribute('stroke-dashoffset', (704 * (1 - frac)).toFixed(1));
-    ring.setAttribute('stroke', hold >= g * 1000 ? '#3DD9FF' : '#C8FF3D');
-    $('#w-plank-ms').innerHTML = `个人最佳 <b>${pr ? fmtClock(pr) : '--'}</b> · 目标 <b>${fmtClock(g * 1000)}</b>`;
+    ring.setAttribute('stroke', '#C8FF3D');
+    $('#w-plank-ms').innerHTML = `个人最佳 <b>${pr ? fmtClock(pr) : '--'}</b> · 坚持越久越好，没有上限`;
     return;
   }
   $('#w-big-reps').innerHTML = `${b.reps}<small>次</small>`;
@@ -1888,15 +1885,8 @@ function onRep(e) {
     }
     return;
   }
-  // 力量类（俯卧撑 / 臂力棒）
-  const g = DB.settings.goals;
-  const goal = ex === 'pushup' ? g.pushup : g.twister;
-  if (goal > 0 && n === goal - 5 && n > 0) {
-    voice.say(['c_need', ...numberKeys(5), 'c_ge', 'c_goal', ...numberKeys(goal), 'c_goal_end'], 'coach');
-    showCoach(`还差 5 个就到今天的 ${goal} 个目标，加油！`, 3000);
-  } else if (goal > 0 && n === goal) {
-    voice.say('p_goal', 'coach'); showCoach('目标达成！太棒了！', 3000);
-  } else if (n === 10) { voice.say('h_ten', 'coach'); showCoach('十个了，漂亮！节奏稳住！'); }
+  // 力量类（俯卧撑 / 臂力棒）：只做计数和鼓励，不设次数上限
+  if (n === 10) { voice.say('h_ten', 'coach'); showCoach('十个了，漂亮！节奏稳住！'); }
   else if (n === 20) { voice.say('h_twenty', 'coach'); showCoach('二十个了，状态很好！'); }
   else if (n === 30) { voice.say('h_thirty', 'coach'); showCoach('三十个了，太强了！'); }
   else if (n === 50) { voice.say('h_fifty', 'coach'); showCoach('五十个！继续保持！'); }
@@ -1930,8 +1920,6 @@ function handlePlankEvents(evs) {
       voice.say('p_pr_new', 'alert'); showCoach('超过最好成绩了！破纪录！', 3200);
     } else if (e.type === 'countdown') {
       voice.say(numberKeys(e.n), 'count');
-    } else if (e.type === 'goal') {
-      voice.say('p_goal', 'alert'); showCoach('目标达成！太棒了！', 3200);
     } else if (e.type === 'break') {
       voice.say('p_lost', 'alert'); showCoach('姿势散了，调整一下！', 2400);
     } else if (e.type === 'resume') {
