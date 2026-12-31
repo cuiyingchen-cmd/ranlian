@@ -1443,8 +1443,8 @@ async function ensureLandmarker() {
       if (!vision || !vision.FilesetResolver) throw new Error('识别库未加载');
       const fileset = await withTimeout(vision.FilesetResolver.forVisionTasks('./vendor/wasm'), 25000, '识别组件下载');
       const ios = isIOSDevice();
-      // iOS Safari 的 WebGL2 环境下 GPU 委托容易卡死或失败：iOS 直接优先 CPU，其他平台先 GPU
-      const order = ios ? ['CPU', 'GPU'] : ['GPU', 'CPU'];
+      // 先 GPU（快、省电），超过时限或失败则自动回退 CPU
+      const order = ['GPU', 'CPU'];
       let lastErr = null;
       for (const delegate of order) {
         const ld = $('#w-loading');
@@ -1457,7 +1457,7 @@ async function ensureLandmarker() {
         try {
           const p = vision.PoseLandmarker.createFromOptions(fileset, opts);
           p.catch(() => { }); // 防止超时后出现未处理的 rejection
-          W.landmarker = await withTimeout(p, ios ? 30000 : 15000, `模型加载(${delegate})`);
+          W.landmarker = await withTimeout(p, ios ? 12000 : 15000, `模型加载(${delegate})`);
           W.delegate = delegate;
           return;
         } catch (e) {
