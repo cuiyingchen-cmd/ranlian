@@ -123,6 +123,8 @@ input,select{font-family:inherit}
 .sess{background:var(--card);border:1px solid var(--line);border-radius:20px;padding:12px 14px;margin-bottom:10px}
 .sess-h{display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--muted);margin-bottom:6px}
 .sess-h b{color:var(--text);font-size:14px}
+.sdel{height:34px;padding:0 12px;border-radius:10px;border:1px solid rgba(255,69,58,.45);color:var(--red);font-size:12px;font-weight:700;background:rgba(255,69,58,.08)}
+.sdel:active{background:rgba(255,69,58,.22)}
 .sess-b{display:flex;flex-wrap:wrap;gap:8px}
 .sblk{display:inline-flex;align-items:center;gap:6px;background:var(--card2);border-radius:12px;padding:6px 10px;font-size:12px;color:#cfd8e3}
 .sblk b{font-weight:700;color:var(--text);font-variant-numeric:tabular-nums}
@@ -399,49 +401,67 @@ function angle(a, b, c) {
 const vis = (p, i, thr = 0.35) => p[i] && p[i].v >= thr;
 
 /* ======================= 俯卧撑 ======================= */
+// 计数只看肘关节角度（正面/侧面视角都成立）：手臂伸直 → 弯曲 < downTh → 再伸直 > upTh 记 1 次。
+// 塌腰提醒只在侧视角（肩-髋在画面里横向展开）且持续 1.5 秒才触发，正面视角不会误报。
 class PushupDetector {
-  constructor() { this.reset(); }
+  constructor(opts = {}) {
+    this.downTh = opts.downTh ?? 100;
+    this.upTh = opts.upTh ?? 148;
+    this.reset();
+  }
   reset() {
     this.state = 'up'; this.reps = 0; this.repTimes = [];
-    this.sinceGood = 0; this.sinceBad = 0; this.lastLost = -1e9;
+    this.sinceBad = 0; this.lastLost = -1e9;
     this.formBadSince = 0; this.lastFormEv = -1e9; this.downT = 0; this.lastT = 0;
+    this.lastRepT = -1e9; this.elbow = 180;
   }
   update(p, t) {
     const ev = [];
-    const tPrev = this.lastT; this.lastT = t;
-    const dt = Math.min(120, Math.max(0, t - tPrev));
-    const scL = Math.min(p[SH_L]?.v ?? 0, p[EL_L]?.v ?? 0, p[WR_L]?.v ?? 0, p[HIP_L]?.v ?? 0, p[AN_L]?.v ?? 0);
-    const scR = Math.min(p[SH_R]?.v ?? 0, p[EL_R]?.v ?? 0, p[WR_R]?.v ?? 0, p[HIP_R]?.v ?? 0, p[AN_R]?.v ?? 0);
-    const left = scL >= scR;
-    const S = p[left ? SH_L : SH_R], E = p[left ? EL_L : EL_R], W = p[left ? WR_L : WR_R],
-      H = p[left ? HIP_L : HIP_R], A = p[left ? AN_L : AN_R];
-    const score = Math.max(scL, scR);
-    if (score < 0.35) {
+    const dt = Math.min(150, Math.max(0, t - this.lastT));
+    this.lastT = t;
+    const armOk = (s, e, w) => vis(p, s, 0.4) && vis(p, e, 0.4) && vis(p, w, 0.4);
+    const lOk = armOk(SH_L, EL_L, WR_L), rOk = armOk(SH_R, EL_R, WR_R);
+    if (!lOk && !rOk) {
       this.sinceBad += dt;
-      if (this.sinceBad > 800 && t - this.lastLost > 4000) { this.lastLost = t; ev.push({ type: 'lost' }); }
+      if (this.sinceBad > 1000 && t - this.lastLost > 5000) { this.lastLost = t; ev.push({ type: 'lost' }); }
+      if (this.state === 'down' && t - this.downT > 5000) this.state = 'up';
       return ev;
     }
     this.sinceBad = 0;
-    const elbow = angle(S, E, W);
-    const body = angle(S, H, A);
-    this.elbow = elbow; this.body = body;
-    // 姿势提醒：塌腰或撅臀
-    if (body < 140) {
-      this.formBadSince += dt;
-      if (this.formBadSince > 1200 && t - this.lastFormEv > 12000) { this.lastFormEv = t; ev.push({ type: 'form' }); }
+    const angs = [];
+    if (lOk) angs.push(angle(p[SH_L], p[EL_L], p[WR_L]));
+    if (rOk) angs.push(angle(p[SH_R], p[EL_R], p[WR_R]));
+    const elbowMin = Math.min(...angs); // 弯曲更明显的一侧更可靠
+    this.elbow = elbowMin;
+
+    // 侧视角塌腰提醒（仅侧视时检查，正面视角不做）
+    const hipOk = (vis(p, HIP_L, 0.35) || vis(p, HIP_R, 0.35));
+    const ankleOk = (vis(p, AN_L, 0.35) || vis(p, AN_R, 0.35));
+    if (hipOk && ankleOk) {
+      const S = mid(p[SH_L], p[SH_R]);
+      const H = mid(vis(p, HIP_L, 0.35) ? p[HIP_L] : p[HIP_R], vis(p, HIP_R, 0.35) ? p[HIP_R] : p[HIP_L]);
+      const A = mid(vis(p, AN_L, 0.35) ? p[AN_L] : p[AN_R], vis(p, AN_R, 0.35) ? p[AN_R] : p[AN_L]);
+      const sideView = Math.abs(S.x - H.x) > Math.abs(S.y - H.y) * 0.8;
+      if (sideView) {
+        const body = angle(S, H, A);
+        if (body < 135) {
+          this.formBadSince += dt;
+          if (this.formBadSince > 1500 && t - this.lastFormEv > 15000) { this.lastFormEv = t; ev.push({ type: 'form' }); }
+        } else this.formBadSince = 0;
+      } else this.formBadSince = 0;
     } else this.formBadSince = 0;
 
     if (this.state === 'up') {
-      if (elbow < 100 && body > 125) { this.state = 'down'; this.downT = t; }
-      else if (elbow < 100 && body <= 125) { ev.push({ type: 'form' }); }
+      if (elbowMin < this.downTh) { this.state = 'down'; this.downT = t; }
     } else {
-      if (elbow > 155) {
-        const prevT = this.repTimes.length ? this.repTimes[this.repTimes.length - 1] : null;
-        this.reps++;
-        this.repTimes.push(t);
+      if (elbowMin > this.upTh) {
         this.state = 'up';
-        ev.push({ type: 'rep', reps: this.reps, interval: prevT == null ? null : t - prevT, t });
-      } else if (t - this.downT > 4500) {
+        if (t - this.lastRepT >= 500) {
+          const prevT = this.repTimes.length ? this.repTimes[this.repTimes.length - 1] : null;
+          this.reps++; this.repTimes.push(t); this.lastRepT = t;
+          ev.push({ type: 'rep', reps: this.reps, interval: prevT == null ? null : t - prevT, t });
+        }
+      } else if (t - this.downT > 6000) {
         this.state = 'up'; // 半途放弃，不计
       }
     }
@@ -450,9 +470,11 @@ class PushupDetector {
 }
 
 /* ======================= 平板支撑 ======================= */
+// 正面/侧面都适用：判定「前臂撑地」= 肘关节约 90° + 手腕明显低于肩 + 肘低于肩。
+// 若为侧视角，再额外检查肩-髋-踝一条直线（塌腰/撅臀会暂停计时）。
 class PlankDetector {
   constructor(opts = {}) {
-    this.goalMs = (opts.goalSec || 120) * 1000;
+    this.goalMs = (opts.goalSec || 0) * 1000; // 默认不设目标
     this.prMs = (opts.prMs || 0);
     this.reset();
   }
@@ -467,26 +489,47 @@ class PlankDetector {
     const ev = [];
     const dt = Math.min(250, Math.max(0, t - this.lastT));
     this.lastT = t;
-    const scL = Math.min(p[SH_L]?.v ?? 0, p[EL_L]?.v ?? 0, p[WR_L]?.v ?? 0, p[HIP_L]?.v ?? 0, p[AN_L]?.v ?? 0);
-    const scR = Math.min(p[SH_R]?.v ?? 0, p[EL_R]?.v ?? 0, p[WR_R]?.v ?? 0, p[HIP_R]?.v ?? 0, p[AN_R]?.v ?? 0);
-    const left = scL >= scR;
-    const S = p[left ? SH_L : SH_R], E = p[left ? EL_L : EL_R], W = p[left ? WR_L : WR_R],
-      H = p[left ? HIP_L : HIP_R], A = p[left ? AN_L : AN_R];
-    if (Math.max(scL, scR) < 0.35) {
+    const armOk = (s, e, w) => vis(p, s, 0.35) && vis(p, e, 0.35) && vis(p, w, 0.35);
+    const lOk = armOk(SH_L, EL_L, WR_L), rOk = armOk(SH_R, EL_R, WR_R);
+    if (!lOk && !rOk) {
       this.badSince += dt;
       if (this.badSince > 1500 && t - this.lastLost > 6000) { this.lastLost = t; ev.push({ type: 'lost' }); }
-      this._release(dt, ev, t);
+      if (this.holding && this.badSince > 800) this._break(ev, t);
       return ev;
     }
-    const body = angle(S, H, A);
-    const torso = Math.max(0.05, d(mid(S, H), H) + d(S, H));
-    // 髋部相对 肩-踝 连线的下沉量
-    const k = (H.x - S.x) / ((A.x - S.x) || 1e-6);
-    const lineY = S.y + (A.y - S.y) * k;
-    const sag = (H.y - lineY) / torso; // >0 向下塌
-    const elbow = angle(S, E, W);
-    const good = body > 156 && sag < 0.09 && elbow > 45 && elbow < 130;
-    this.body = body; this.sag = sag;
+    const sides = [];
+    if (lOk) sides.push([SH_L, EL_L, WR_L, HIP_L, AN_L]);
+    if (rOk) sides.push([SH_R, EL_R, WR_R, HIP_R, AN_R]);
+    const elbows = sides.map(([s, e, w]) => angle(p[s], p[e], p[w]));
+    const elbow = elbows.reduce((a, b) => a + b, 0) / elbows.length;
+    // 躯干长度参考：优先用肩-髋距离，拍不到髋时用肩宽估算
+    let torso = 0;
+    if (vis(p, HIP_L, 0.3) && vis(p, HIP_R, 0.3)) torso = d(mid(p[SH_L], p[SH_R]), mid(p[HIP_L], p[HIP_R]));
+    else if (vis(p, SH_L, 0.3) && vis(p, SH_R, 0.3)) torso = d(p[SH_L], p[SH_R]) * 1.6;
+    else torso = 0.25;
+    torso = Math.max(0.08, torso);
+    let handDown = 0, elbowDown = 0;
+    for (const [s, e, w] of sides) {
+      handDown += (p[w].y - p[s].y) / torso;
+      elbowDown += (p[e].y - p[s].y) / torso;
+    }
+    handDown /= sides.length; elbowDown /= sides.length;
+    let good = elbow > 45 && elbow < 135 && handDown > 0.05 && elbowDown > 0.0;
+
+    // 侧视角时检查身体是否成一条直线
+    if (good && vis(p, HIP_L, 0.35) && vis(p, HIP_R, 0.35) && vis(p, AN_L, 0.35) && vis(p, AN_R, 0.35)) {
+      const S = mid(p[SH_L], p[SH_R]), H = mid(p[HIP_L], p[HIP_R]), A = mid(p[AN_L], p[AN_R]);
+      const sideView = Math.abs(S.x - H.x) > Math.abs(S.y - H.y) * 0.8;
+      if (sideView) {
+        const body = angle(S, H, A);
+        const k = (H.x - S.x) / ((A.x - S.x) || 1e-6);
+        const lineY = S.y + (A.y - S.y) * k;
+        const sag = (H.y - lineY) / torso;
+        if (body < 156 || sag >= 0.09) good = false;
+      }
+    }
+    this.elbow = elbow; this.handDown = handDown;
+
     if (good) {
       this.badSince = 0;
       this.goodSince += dt;
@@ -528,9 +571,6 @@ class PlankDetector {
   _break(ev, t) {
     this.holding = false; this.broken = true;
     if (t - this.lastBreakEv > 3000) { this.lastBreakEv = t; ev.push({ type: 'break', holdMs: this.holdMs }); }
-  }
-  _release(dt, ev, t) {
-    if (this.holding) this._break(ev, t);
   }
 }
 
@@ -846,9 +886,39 @@ function aerobicPose(lm, t, move) {
   put(lm, 25, knL); put(lm, 26, knR); put(lm, 27, anL); put(lm, 28, anR);
 }
 
+// 正面视角俯卧撑（手机竖放在正前方地面/矮凳上拍摄）：肘关节弯曲外展，手腕位置不动
+function pushupFrontPose(lm, t) {
+  const period = 2400;
+  const phase = ((t % period) + period) % period / period;
+  const u = (1 - Math.cos(2 * Math.PI * phase)) / 2;
+  const drop = 0.03 * u;
+  const SL = { x: 0.43, y: 0.40 + drop }, SR = { x: 0.57, y: 0.40 + drop };
+  const WL = { x: 0.36, y: 0.66 }, WR = { x: 0.64, y: 0.66 };
+  const EL = lerpP({ x: 0.395, y: 0.52 }, { x: 0.26, y: 0.52 }, u);
+  const ER = lerpP({ x: 0.605, y: 0.52 }, { x: 0.74, y: 0.52 }, u);
+  put(lm, 11, SL); put(lm, 12, SR); put(lm, 13, EL); put(lm, 14, ER); put(lm, 15, WL); put(lm, 16, WR);
+  put(lm, 23, { x: 0.46, y: 0.62 + drop * 0.4 }); put(lm, 24, { x: 0.54, y: 0.62 + drop * 0.4 });
+  put(lm, 25, { x: 0.46, y: 0.72 }); put(lm, 26, { x: 0.54, y: 0.72 });
+  put(lm, 27, { x: 0.46, y: 0.82 }); put(lm, 28, { x: 0.54, y: 0.82 });
+  put(lm, 0, { x: 0.50, y: 0.32 + drop });
+}
+
+// 正面视角平板支撑：手肘撑地，肘角约 90°
+function plankFrontPose(lm) {
+  put(lm, 11, { x: 0.43, y: 0.42 }); put(lm, 12, { x: 0.57, y: 0.42 });
+  put(lm, 13, { x: 0.38, y: 0.62 }); put(lm, 14, { x: 0.62, y: 0.62 });
+  put(lm, 15, { x: 0.46, y: 0.63 }); put(lm, 16, { x: 0.54, y: 0.63 });
+  put(lm, 23, { x: 0.46, y: 0.66 }); put(lm, 24, { x: 0.54, y: 0.66 });
+  put(lm, 25, { x: 0.46, y: 0.74 }); put(lm, 26, { x: 0.54, y: 0.74 });
+  put(lm, 27, { x: 0.47, y: 0.84 }); put(lm, 28, { x: 0.53, y: 0.84 });
+  put(lm, 0, { x: 0.50, y: 0.34 });
+}
+
 function syntheticPose(ex, t, opts = {}) {
   const lm = blank();
   if (ex === 'pushup') pushupPose(lm, t);
+  else if (ex === 'pushupFront') pushupFrontPose(lm, t);
+  else if (ex === 'plankFront') plankFrontPose(lm);
   else if (ex === 'plank') plankPose(lm, t, opts);
   else if (ex === 'twister') twisterPose(lm, t);
   else aerobicPose(lm, t, ex);
@@ -1156,7 +1226,7 @@ const DAY = 86400000;
 const Q = new URLSearchParams(location.search);
 const DEMO = Q.has('demo');
 const DB_KEY = DEMO ? 'ranlian_demo_v1' : 'ranlian_v1';
-const APP_VERSION = 'v2.0';
+const APP_VERSION = 'v2.1';
 
 function startOfDay(d) { return new Date(d.getFullYear(), d.getMonth(), d.getDate()); }
 function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }
@@ -1472,7 +1542,7 @@ function renderHome() {
     ${showTip ? `<div class="install-tip"><span>装成 App：点 Safari 底部的「分享」→「添加到主屏幕」，以后从桌面图标全屏打开，没有地址栏。</span><button id="tip-close">知道了</button></div>` : ''}
     <div class="sec">选择今天要练的项目</div>
     <div class="plan">${HOME_ITEMS.map(row).join('')}</div>
-    <div class="plan-hint">点一下项目名即可勾选 / 取消。训练时屏幕下方有<strong style="color:#cfd8e3">大按钮</strong>，换动作时点一下就行（比如做完俯卧撑点「臂力棒」）；只有「有氧」会在里面自动识别是哪个有氧动作。</div>
+    <div class="plan-hint">点一下项目名即可勾选 / 取消。训练时屏幕下方有<strong style="color:#cfd8e3">大按钮</strong>，换动作时点一下就行；只有「有氧」会在里面自动识别是哪个有氧动作。<br><strong style="color:#cfd8e3">摆放：</strong>手机<strong style="color:#cfd8e3">竖着</strong>放在你<strong style="color:#cfd8e3">正前方</strong>（贴地或矮凳支起，约 0.5 米高），离你 1.5–2 米，竖屏画面能拍到头到脚即可。</div>
     <div class="home-cta">
       <button class="btn-primary" id="btn-start" ${sel.length ? '' : 'disabled'}><svg viewBox="0 0 24 24"><polygon points="7 4 20 12 7 20"/></svg>开始训练${sel.length ? '' : '（先勾选项目）'}</button>
       <div style="text-align:center;font-size:12px;color:var(--muted);line-height:1.6">本次将记录：${sel.length ? sel.map(k => HOME_ITEMS.find(i => i.key === k).name).join(' · ') : '未选择'}</div>
@@ -1603,13 +1673,22 @@ function renderHistory() {
     html += `<div class="daygrp"><div class="dayhead"><b>${fmtDateCN(d)}</b><span>${a.count} 次 · ${fmtDurLong(a.dur)}</span></div>`;
     for (const s of ss) {
       const sa = aggBlocks(s.blocks);
-      html += `<div class="sess"><div class="sess-h"><b>${fmtHM(s.start)} – ${fmtHM(s.end)}</b><span>${sa.count} 次 · ${fmtDurLong(sa.dur)}</span></div>
+      html += `<div class="sess"><div class="sess-h"><b>${fmtHM(s.start)} – ${fmtHM(s.end)}</b><span style="display:flex;align-items:center;gap:10px">${sa.count} 次 · ${fmtDurLong(sa.dur)}<button class="sdel" data-id="${esc(s.id)}">删除</button></span></div>
         <div class="sess-b">${s.blocks.map(b => `<span class="sblk"><span class="dot" style="background:${EX_META[b.ex].color};width:7px;height:7px"></span>${EX_META[b.ex].name} <b>${blockLine(b)}</b></span>`).join('')}</div>
       </div>`;
     }
     html += '</div>';
   }
   el.innerHTML = html;
+  el.querySelectorAll('.sdel').forEach(btn => btn.onclick = () => {
+    const id = btn.dataset.id;
+    const s = DB.sessions.find(x => x.id === id);
+    if (!confirm(`删除 ${s ? fmtDateCN(new Date(s.start)) + ' ' + fmtHM(s.start) : ''} 的这条训练记录？`)) return;
+    DB.sessions = DB.sessions.filter(x => x.id !== id);
+    saveDB();
+    renderHistory();
+    toast('已删除');
+  });
 }
 
 /* ---------- 设置 ---------- */
@@ -1627,6 +1706,10 @@ function renderSettings() {
     <div class="set-title">有氧运动</div>
     <div class="set-card">
       <div class="set-row"><div class="sl">每个大组的拍数<div class="sd">默认 32 拍（四八拍）：每数到这个数的倍数，就报「第 N 组完成」并重新计数</div></div><input class="num-input" type="number" inputmode="numeric" min="8" max="128" step="4" id="g-beats" value="${g.aeroGroupBeats ?? 32}"></div>
+    </div>
+    <div class="set-title">手机摆放建议</div>
+    <div class="set-card">
+      <div class="set-row" style="border-bottom:none"><div class="sl" style="font-size:13px;color:var(--muted);line-height:1.8">· 手机<strong style="color:#cfd8e3">竖着</strong>（竖屏）放在你<strong style="color:#cfd8e3">正前方</strong>，贴地或放在 0.3–0.6 米高的矮凳/书堆上，屏幕朝向你<br>· 离你约 <strong style="color:#cfd8e3">1.5–2 米</strong>，竖屏画面里能看到从头到脚（俯卧撑、平板趴下后也要在画面内）<br>· 光线要够，别背对窗户逆光<br>· 俯卧撑、平板支撑、臂力棒、有氧都用这个正面机位即可，不用换到侧面</div></div>
     </div>
     <div class="set-title">臂力棒校准</div>
     <div class="set-card">
@@ -1884,7 +1967,8 @@ function beginSession() {
   setupWorkoutUI(W.item === 'aero' ? null : W.item);
   renderSwitcher();
   if (W.item && W.item !== 'aero') voice.say(['ex_now_prefix', EX_META[W.item].voice], 'coach');
-  else showCoach('有氧运动：做哪个动作，自动识别哪个', 3400);
+  if (W.item === 'aero' || W.item === 'twister') showCoach('站到手机正前方 1.5–2 米，全身入镜', 3400);
+  else showCoach('手机竖放在你正前方 1.5–2 米（地面/矮凳），拍到全身；开始做即可计数', 3800);
   voice.say('ready', 'coach');
 }
 // 倒计时结束：开始当前项
@@ -2086,7 +2170,7 @@ function loop(now) {
   }
   // 丢失提示
   if (now - W.lastPoseT > 1400 && W.phase === 'running') {
-    if (!W.lostShown) { W.lostShown = true; showHint(isDemoNow() ? '' : '没看到你 · 请站远一点让全身入镜，或调整光线'); }
+    if (!W.lostShown) { W.lostShown = true; showHint(isDemoNow() ? '' : '没看到你 · 手机竖放在正前方 1.5–2 米，拍到头和脚；光线暗时开灯'); }
   } else if (W.lostShown) { W.lostShown = false; hideHint(); }
 
   // 4) 累计时间
